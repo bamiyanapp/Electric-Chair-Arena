@@ -1,0 +1,7 @@
+{
+  "lobby.spec.js": ["frontend/src/app/page.tsx"],
+  "human-vs-ai-match.spec.js": ["frontend/src/app/page.tsx"],
+  "mobile-viewport.spec.js": ["frontend/src/app/page.tsx", "frontend/src/app/globals.css"],
+  "pvp-and-resume.spec.js": ["frontend/src/app/page.tsx"],
+  "lists.spec.js": ["frontend/src/app/page.tsx"]
+}

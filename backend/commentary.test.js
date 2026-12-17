@@ -1,88 +1,55 @@
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRequire } from 'module';
 import Module from 'module';
 
-// このNode/Vitestの組み合わせでは、handler.js内部のrequire('@google/genai')を
-// vi.mockでインターセプトできない(handler.js自身がCJSのrequireで読み込むため、
-// テストファイル側のESM importとは別のモジュールインスタンスを参照してしまう)。
-// そのため、handler.jsを読み込む前にNodeのrequireキャッシュへ
-// 直接モックを差し込む。handler.js自体は1回だけ通常通り読み込むため、
-// カバレッジ計測への影響もない。
+// Gemini実況はSDKを介さずREST APIをfetchで呼ぶ（issue #546）。
+// テストではglobal.fetchを差し替えて応答を制御する。
+// 日次上限カウンタ（issue #524）のDynamoDBアクセスも、handler.jsを
+// 読み込む前にrequireキャッシュへモックを差し込んで制御する。
 const requireFromHere = createRequire(import.meta.url);
-const genaiPath = requireFromHere.resolve('@google/genai');
-
-// テスト内で引数を受け取るモック実装へ再代入されるため、デフォルト実装は
-// 引数を受け取らない
-let currentGenerateContent = async () => ({ text: '' });
-
-class FakeGoogleGenAI {
-  constructor() {
-    // eslint-disable-next-line sonarjs/no-extra-arguments
-    this.models = { generateContent: (...args) => currentGenerateContent(...args) };
-  }
-}
-
-const fakeModule = new Module(genaiPath);
-fakeModule.exports = { GoogleGenAI: FakeGoogleGenAI };
-Module._cache[genaiPath] = fakeModule;
-
-// CIのbackend-testはカバレッジ計測の都合上`--no-isolate`付きで実行され、
-// テストファイル間でNodeのrequireキャッシュ(モジュールレジストリ)が共有される。
-// benchmark.test.jsが(上記のモック差し込みより前に)先に./handler.jsを
-// requireしていた場合、handler.js自体が実@google/genaiへ紐付いた状態で
-// キャッシュされてしまう。そのためhandler.jsのキャッシュエントリを明示的に
-// 削除したうえで、モック差し込み後の内容で必ず再評価(再require)されるように
-// する。ただし`await import(...)`(ESM動的import)はCJSモジュールに対して
-// Node独自の別キャッシュ(Module._cacheの削除では無効化されない)を持つため、
-// ここでは意図的にrequireFromHere(CJSのrequire)を使う。
+const dynamoClientPath = requireFromHere.resolve('./dynamoClient.js');
+let counterSend = vi.fn(async () => ({}));
+const fakeDynamoClientModule = new Module(dynamoClientPath);
+fakeDynamoClientModule.exports = {
+  docClient: { send: (command) => counterSend(command) },
+  MATCHES_TABLE: 'test-matches-table',
+  PLAYERS_TABLE: 'test-players-table',
+  COMMENTARY_RATE_LIMIT_TABLE: 'test-rate-limit-table',
+};
+Module._cache[dynamoClientPath] = fakeDynamoClientModule;
 const handlerPath = requireFromHere.resolve('./handler.js');
 delete Module._cache[handlerPath];
-
 const { generateCommentary } = requireFromHere('./handler.js');
 
+const originalFetch = global.fetch;
+const originalEnv = process.env.GEMINI_API;
+let fetchMock;
+
+function geminiResponse(text) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }),
+  };
+}
+
 beforeEach(() => {
-  currentGenerateContent = async () => ({ text: '' });
+  counterSend = vi.fn(async () => ({}));
+  process.env.GEMINI_API = 'dummy-key';
+  fetchMock = vi.fn(async () => geminiResponse(''));
+  global.fetch = fetchMock;
 });
 
 afterEach(() => {
+  global.fetch = originalFetch;
+  if (originalEnv === undefined) delete process.env.GEMINI_API;
+  else process.env.GEMINI_API = originalEnv;
   vi.useRealTimers();
 });
 
-describe('generateCommentary with a mocked Gemini client', () => {
-  it('falls back to mock commentary when @google/genai cannot be loaded', async () => {
-    // npm workspacesの巻き上げでデプロイzipに依存が含まれない場合を再現する
-    const original = Module._cache[genaiPath];
-    delete Module._cache[genaiPath];
-    const originalResolve = Module._resolveFilename;
-    Module._resolveFilename = function (request, ...rest) {
-      if (request === '@google/genai') {
-        throw Object.assign(new Error("Cannot find module '@google/genai'"), { code: 'MODULE_NOT_FOUND' });
-      }
-      return originalResolve.call(this, request, ...rest);
-    };
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const originalEnv = process.env.GEMINI_API;
-    process.env.GEMINI_API = 'dummy-key';
-    try {
-      const res = await generateCommentary({
-        body: JSON.stringify({ gameState: {}, action: { chosenChair: 3 } })
-      });
-      expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body).commentary).toContain('3番の椅子');
-    } finally {
-      Module._resolveFilename = originalResolve;
-      Module._cache[genaiPath] = original;
-      errorSpy.mockRestore();
-      if (originalEnv === undefined) delete process.env.GEMINI_API;
-      else process.env.GEMINI_API = originalEnv;
-    }
-  });
-
-  it('returns the Gemini response text when the API call succeeds', async () => {
-    currentGenerateContent = async () => ({ text: '「すごい試合になっています！」' });
-
-    const originalEnv = process.env.GEMINI_API;
-    process.env.GEMINI_API = 'dummy-key';
+describe('generateCommentary with a mocked Gemini REST API', () => {
+  it('returns the Gemini response text and sends the API key as a header', async () => {
+    fetchMock.mockResolvedValue(geminiResponse('「すごい試合になっています！」'));
 
     const res = await generateCommentary({
       body: JSON.stringify({ gameState: {}, action: { chosenChair: 3 } })
@@ -90,31 +57,25 @@ describe('generateCommentary with a mocked Gemini client', () => {
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).commentary).toBe('「すごい試合になっています！」');
-
-    process.env.GEMINI_API = originalEnv;
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toContain('generativelanguage.googleapis.com');
+    expect(url).toContain('gemini-2.5-flash:generateContent');
+    expect(init.headers['x-goog-api-key']).toBe('dummy-key');
+    expect(url).not.toContain('dummy-key');
   });
 
   it('falls back to mock commentary when Gemini returns no text (e.g. safety-filtered)', async () => {
-    currentGenerateContent = async () => ({ text: '' });
-
-    const originalEnv = process.env.GEMINI_API;
-    process.env.GEMINI_API = 'dummy-key';
-
     const res = await generateCommentary({
       body: JSON.stringify({ gameState: {}, action: { isShocked: true } })
     });
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).commentary).toContain('痛恨のビリビリ');
-
-    process.env.GEMINI_API = originalEnv;
   });
 
-  it('falls back to mock commentary when the Gemini call throws', async () => {
-    currentGenerateContent = async () => { throw new Error('network error'); };
-
-    const originalEnv = process.env.GEMINI_API;
-    process.env.GEMINI_API = 'dummy-key';
+  it('falls back to mock commentary when the Gemini call fails', async () => {
+    fetchMock.mockRejectedValue(new Error('network error'));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const res = await generateCommentary({
       body: JSON.stringify({ gameState: {}, action: {} })
@@ -122,32 +83,66 @@ describe('generateCommentary with a mocked Gemini client', () => {
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).commentary).toContain('熱い戦いが続いています');
+    errorSpy.mockRestore();
+  });
 
-    process.env.GEMINI_API = originalEnv;
+  it('falls back to mock commentary when Gemini responds with an error status', async () => {
+    fetchMock.mockResolvedValue({ ok: false, status: 500, json: async () => ({}) });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await generateCommentary({
+      body: JSON.stringify({ gameState: {}, action: { chosenChair: 6 } })
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).commentary).toContain('6番の椅子');
+    errorSpy.mockRestore();
+  });
+
+  it('returns mock commentary without calling Gemini when the daily limit is reached (issue #524)', async () => {
+    counterSend = async () => {
+      throw Object.assign(new Error('conditional check failed'), {
+        name: 'ConditionalCheckFailedException',
+      });
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const res = await generateCommentary({
+      body: JSON.stringify({ gameState: {}, action: { chosenChair: 8 } })
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).commentary).toContain('8番の椅子');
+    expect(fetchMock).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  it('returns mock commentary without calling Gemini when the counter update fails (issue #524)', async () => {
+    counterSend = async () => {
+      throw new Error('DynamoDB unavailable');
+    };
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await generateCommentary({
+      body: JSON.stringify({ gameState: {}, action: { chosenChair: 9 } })
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body).commentary).toContain('9番の椅子');
+    expect(fetchMock).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
   });
 
   it('rejects an oversized request body without calling the Gemini API (payload-size guard)', async () => {
-    let callCount = 0;
-    currentGenerateContent = async () => { callCount += 1; return { text: 'ignored' }; };
-
-    const originalEnv = process.env.GEMINI_API;
-    process.env.GEMINI_API = 'dummy-key';
-
     const hugeBody = JSON.stringify({ gameState: { winner: 'x'.repeat(20 * 1024) }, action: {} });
     const res = await generateCommentary({ body: hugeBody });
 
     expect(res.statusCode).toBe(413);
-    expect(callCount).toBe(0);
-
-    process.env.GEMINI_API = originalEnv;
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('sanitizes gameState/action before building the prompt, dropping unexpected fields (prompt-injection guard)', async () => {
-    let receivedPrompt = '';
-    currentGenerateContent = async (args) => { receivedPrompt = args.contents; return { text: 'ok' }; };
-
-    const originalEnv = process.env.GEMINI_API;
-    process.env.GEMINI_API = 'dummy-key';
+    fetchMock.mockResolvedValue(geminiResponse('ok'));
 
     await generateCommentary({
       body: JSON.stringify({
@@ -161,20 +156,20 @@ describe('generateCommentary with a mocked Gemini client', () => {
       })
     });
 
-    expect(receivedPrompt).toContain('"p1":10');
-    expect(receivedPrompt).not.toContain('instructions');
-    expect(receivedPrompt).not.toContain('合格');
-    expect(receivedPrompt).not.toContain('dangerous');
-
-    process.env.GEMINI_API = originalEnv;
+    const sentBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+    const prompt = sentBody.contents[0].parts[0].text;
+    expect(prompt).toContain('"p1":10');
+    expect(prompt).not.toContain('instructions');
+    expect(prompt).not.toContain('合格');
+    expect(prompt).not.toContain('dangerous');
   });
 
   it('caches a successful Gemini response and does not call the API again for the same game state/action', async () => {
     let callCount = 0;
-    currentGenerateContent = async () => { callCount += 1; return { text: `「実況${callCount}」` }; };
-
-    const originalEnv = process.env.GEMINI_API;
-    process.env.GEMINI_API = 'dummy-key';
+    fetchMock.mockImplementation(async () => {
+      callCount += 1;
+      return geminiResponse(`「実況${callCount}」`);
+    });
 
     const body = JSON.stringify({ gameState: { scores: { p1: 1, p2: 2 } }, action: { chosenChair: 4 } });
 
@@ -184,16 +179,14 @@ describe('generateCommentary with a mocked Gemini client', () => {
     expect(callCount).toBe(1);
     expect(JSON.parse(res1.body).commentary).toBe('「実況1」');
     expect(JSON.parse(res2.body).commentary).toBe('「実況1」');
-
-    process.env.GEMINI_API = originalEnv;
   });
 
   it('falls back to mock commentary if the Gemini call does not resolve within the timeout', async () => {
     vi.useFakeTimers();
-    currentGenerateContent = () => new Promise(() => {}); // 永久に解決しないPromise
-
-    const originalEnv = process.env.GEMINI_API;
-    process.env.GEMINI_API = 'dummy-key';
+    fetchMock.mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+    }));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const resultPromise = generateCommentary({
       body: JSON.stringify({ gameState: {}, action: { isShocked: true } })
@@ -204,8 +197,6 @@ describe('generateCommentary with a mocked Gemini client', () => {
 
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body).commentary).toContain('痛恨のビリビリ');
-
-    process.env.GEMINI_API = originalEnv;
-    vi.useRealTimers();
+    errorSpy.mockRestore();
   });
 });

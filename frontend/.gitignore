@@ -14,3 +14,7 @@ e2e-screenshots/
 AGENTS.md
 CLAUDE.md
 assets/
+
+# Lighthouse CI（issue #589）
+lhci-reports/
+.lighthouseci/

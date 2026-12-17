@@ -6,10 +6,19 @@ provider:
   name: aws
   runtime: nodejs22.x
   region: ap-northeast-1
+  # ログの保持期間（issue #536）。未設定だと無期限に保持される。
+  # 既存ロググループがある場合は、デプロイ時に保持期間が更新される。
+  logRetentionInDays: 30
   environment:
     GEMINI_API: ${env:GEMINI_API, ''}
+    # CORSの許可オリジン（issue #536）。handler.jsの既定値と同じ内容を
+    # 明示し、変更時はここだけを直せばよい形にする。
+    ALLOWED_ORIGINS: 'https://bamiyanapp.github.io,http://localhost:3000'
     MATCHES_TABLE: ${self:service}-matches-${opt:stage, 'dev'}
     PLAYERS_TABLE: ${self:service}-players-${opt:stage, 'dev'}
+    COMMENTARY_RATE_LIMIT_TABLE: ${self:service}-commentary-rate-limit-${opt:stage, 'dev'}
+    # Gemini実況の日次上限（issue #524）
+    COMMENTARY_DAILY_LIMIT: '500'
   iam:
     role:
       statements:
@@ -23,11 +32,15 @@ provider:
           Resource:
             - !GetAtt MatchesTable.Arn
             - !GetAtt PlayersTable.Arn
+            - !GetAtt CommentaryRateLimitTable.Arn
 
 # 実行に不要なファイルをLambdaのzipへ含めない（issue #533）。
 # seedData.jsはhandler.jsのフォールバックで使うため除外しない。
 package:
   patterns:
+    # 実行時依存はLambdaランタイム提供の@aws-sdk/*のみである（issue #546）。
+    # ローカルのnode_modules（テスト生成物を含む）をzipへ入れない。
+    - '!node_modules/**'
     - '!**/*.test.js'
     - '!coverage/**'
     - '!benchmark.js'
@@ -42,56 +55,160 @@ functions:
       - http:
           path: get-players
           method: get
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   startMatch:
     handler: handler.startMatch
     events:
       - http:
           path: start-match
           method: post
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   getMatches:
     handler: handler.getMatches
     events:
       - http:
           path: get-matches
           method: get
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   getMatchResult:
     handler: handler.getMatchResult
     events:
       - http:
           path: get-match-result
           method: get
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   getLeaderboard:
     handler: handler.getLeaderboard
     events:
       - http:
           path: get-leaderboard
           method: get
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   getAiMove:
     handler: handler.getAiMove
     events:
       - http:
           path: ai-move
           method: post
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   saveMatch:
     handler: handler.saveMatch
     events:
       - http:
           path: save-match
           method: post
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   generateCommentary:
     handler: handler.generateCommentary
     events:
       - http:
           path: generate-commentary
           method: post
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   # フロントエンドErrorBoundary（dev-standards/docs/client-error-reporting-pattern.md）が
   # 捕捉した未処理例外をCloudWatch Logsへ記録する
   reportClientError:
@@ -100,7 +217,20 @@ functions:
       - http:
           path: report-client-error
           method: post
-          cors: true
+          cors:
+            # 全オリジン許可にしない（issue #536）。
+            # handler.js側の応答ヘッダーも同じ一覧で制限する。
+            origins:
+              - 'https://bamiyanapp.github.io'
+              - 'http://localhost:3000'
+            headers:
+              - Content-Type
+              - X-Amz-Date
+              - Authorization
+              - X-Api-Key
+              - X-Amz-Security-Token
+              - X-Amz-User-Agent
+            allowCredentials: false
   # サイレント障害検知（dev-standards/docs/ops-monitoring-pattern.md）。各APIの
   # Lambdaエラーを下記CloudWatch Alarmで検知し、SNS経由で本関数を起動して
   # 運用監視専用LINE Botへ通知する。OPS_ALERT_LINE_CHANNEL_ACCESS_TOKEN・
@@ -135,9 +265,16 @@ resources:
   Resources:
     MatchesTable:
       Type: AWS::DynamoDB::Table
+      # データ保護（issue #536）。スタック削除・置換でもテーブルを残す。
+      # 再作成時の手順はdocs/architecture.mdを参照する。
+      DeletionPolicy: Retain
+      UpdateReplacePolicy: Retain
       Properties:
         TableName: ${self:provider.environment.MATCHES_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
+        DeletionProtectionEnabled: true
         AttributeDefinitions:
           - AttributeName: matchId
             AttributeType: S
@@ -146,9 +283,16 @@ resources:
             KeyType: HASH
     PlayersTable:
       Type: AWS::DynamoDB::Table
+      # データ保護（issue #536）。スタック削除・置換でもテーブルを残す。
+      # 再作成時の手順はdocs/architecture.mdを参照する。
+      DeletionPolicy: Retain
+      UpdateReplacePolicy: Retain
       Properties:
         TableName: ${self:provider.environment.PLAYERS_TABLE}
         BillingMode: PAY_PER_REQUEST
+        PointInTimeRecoverySpecification:
+          PointInTimeRecoveryEnabled: true
+        DeletionProtectionEnabled: true
         AttributeDefinitions:
           - AttributeName: playerId
             AttributeType: S
@@ -162,6 +306,23 @@ resources:
     # エラーも無いとみなし正常とする）。ユーザー操作駆動のAPIで常時呼び出しが
     # あるとは限らないため、ops-monitoring-pattern.md本来の「無呼び出し検知」
     # （TreatMissingData: breaching）ではなく「エラー検知」パターンを採用する
+    # Gemini実況の日次上限カウンタ（issue #524）。日付ごとに新しい
+    # アイテムになり、TTLで自動削除されるため、データ保護は付けない。
+    CommentaryRateLimitTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.COMMENTARY_RATE_LIMIT_TABLE}
+        BillingMode: PAY_PER_REQUEST
+        AttributeDefinitions:
+          - AttributeName: key
+            AttributeType: S
+        KeySchema:
+          - AttributeName: key
+            KeyType: HASH
+        TimeToLiveSpecification:
+          AttributeName: expiresAt
+          Enabled: true
+
     OpsAlertTopic:
       Type: AWS::SNS::Topic
       Properties:
@@ -419,6 +580,29 @@ resources:
         AlarmName: ${self:service}-${sls:stage}-ops-error
         Namespace: ElectricChairArena
         MetricName: OpsErrorCount
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 0
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - !Ref OpsAlertTopic
+
+    # API Gatewayの5xxアラーム（issue #536）。各LambdaのErrorsアラームは
+    # ハンドラが捕捉して500を返す場合に増えないため、利用者に見える失敗
+    # （500・起動失敗の502）を5XXErrorで検知し、既存のOpsAlertTopicへ通知する。
+    ApiGateway5xxAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-api-5xx
+        Namespace: AWS/ApiGateway
+        MetricName: 5XXError
+        Dimensions:
+          - Name: ApiName
+            Value: ${sls:stage}-${self:service}
+          - Name: Stage
+            Value: ${sls:stage}
         Statistic: Sum
         Period: 300
         EvaluationPeriods: 1

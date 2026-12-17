@@ -4,9 +4,17 @@ const { randomUUID } = require('crypto');
 const { GAME_RULES, getNumToSet } = require('./rules.js');
 const { getNashMove } = require('./nash.js');
 const { PutCommand, GetCommand, ScanCommand, UpdateCommand, TransactWriteCommand } = require('@aws-sdk/lib-dynamodb');
-const { docClient, MATCHES_TABLE, PLAYERS_TABLE } = require('./dynamoClient.js');
+const { docClient, MATCHES_TABLE, PLAYERS_TABLE, COMMENTARY_RATE_LIMIT_TABLE } = require('./dynamoClient.js');
 const { initialPlayers, initialMatches } = require('./seedData.js');
 const { buildClientErrorLogPayload } = require('./clientErrorReporting.js');
+const { logOpsError, corsHeaders, errorResponse } = require('./http.js');
+const {
+  sanitizeGameStateForCommentary,
+  sanitizeActionForCommentary,
+  requestGeminiCommentary,
+} = require('./geminiCommentary.js');
+const { validateSaveMatchRequest } = require('./matchValidation.js');
+const { incrementCommentaryCounter } = require('./commentaryRateLimit.js');
 
 const ELO_K_FACTOR = 32;
 
@@ -31,25 +39,6 @@ function makeHumanPseudoPlayer(playerId) {
 function computeEloDiff(playerRating, opponentRating, result) {
   const expected = 1 / (1 + Math.pow(10, (opponentRating - playerRating) / 400));
   return Math.round(ELO_K_FACTOR * (result - expected));
-}
-
-// エラー発生時の共通レスポンスを組み立てる。内部のエラーメッセージ/スタックは
-// クライアントに返さず、相関用のrequestIdとともにサーバー側ログにのみ出力する。
-// DynamoDB障害を握りつぶしてフォールバックする箇所の検知用ログ（issue #522）。
-// Lambdaとしては正常終了するためErrorsメトリクスでは検知できない。
-// serverless.ymlのMetricFilterが'[OpsError]'を数え、Alarmから通知する。
-function logOpsError(operation, error) {
-  console.error('[OpsError]', JSON.stringify({ operation, message: error.message }));
-}
-
-function errorResponse(statusCode, clientMessage, logContext, error) {
-  const requestId = `${logContext}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  console.error('[%s] %s failed:', requestId, logContext, error);
-  return {
-    statusCode,
-    headers: { 'Access-Control-Allow-Origin': '*' },
-    body: JSON.stringify({ error: clientMessage, requestId }),
-  };
 }
 
 // 試合終了後のスコアボードをDynamoDBへ記録する。matchIdはUUIDのため衝突は
@@ -211,12 +200,12 @@ async function getMatchById(matchId) {
   return fallback ? { ...fallback } : null;
 }
 
-module.exports.getPlayers = async () => {
+module.exports.getPlayers = async (event) => {
   const { players, degraded } = await loadPlayers();
   return {
     statusCode: 200,
     headers: {
-      'Access-Control-Allow-Origin': '*',
+      ...corsHeaders(event),
     },
     body: JSON.stringify({
       players,
@@ -226,13 +215,13 @@ module.exports.getPlayers = async () => {
   };
 };
 
-module.exports.getLeaderboard = async () => {
+module.exports.getLeaderboard = async (event) => {
   const { players, degraded } = await loadPlayers();
   const sortedPlayers = [...players].sort((a, b) => b.rating - a.rating);
   return {
     statusCode: 200,
     headers: {
-      'Access-Control-Allow-Origin': '*',
+      ...corsHeaders(event),
     },
     body: JSON.stringify({
       leaderboard: sortedPlayers,
@@ -283,7 +272,7 @@ module.exports.getAiMove = async (event) => {
     if (!aiPlayerId || !role || !remainingChairs) {
       return {
         statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ error: 'Missing parameters' }),
       };
     }
@@ -296,7 +285,7 @@ module.exports.getAiMove = async (event) => {
     if (!isValidRemainingChairs || (role !== 'set' && role !== 'choose')) {
       return {
         statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ error: 'remainingChairs must be a non-empty array of valid chair numbers, and role must be "set" or "choose"' }),
       };
     }
@@ -308,7 +297,7 @@ module.exports.getAiMove = async (event) => {
     if (![selfScore, opponentScore, selfShocks, opponentShocks].every(isValidOptionalNonNegativeInt)) {
       return {
         statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ error: 'selfScore/opponentScore/selfShocks/opponentShocks must be non-negative integers if provided' }),
       };
     }
@@ -316,7 +305,7 @@ module.exports.getAiMove = async (event) => {
     if (!isValidOpponentHistory(opponentHistory, isValidChairNumber)) {
       return {
         statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ error: 'opponentHistory must contain setterActions/chooserActions arrays of { chosenChair, availableChairs } if provided' }),
       };
     }
@@ -325,20 +314,20 @@ module.exports.getAiMove = async (event) => {
 
     return {
       statusCode: 200,
-      headers: { 'Access-Control-Allow-Origin': '*' },
+      headers: corsHeaders(event),
       body: JSON.stringify(move),
     };
   } catch (error) {
-    return errorResponse(500, 'Failed to compute AI move', 'getAiMove', error);
+    return errorResponse(500, 'Failed to compute AI move', 'getAiMove', error, event);
   }
 };
 
-module.exports.getMatches = async () => {
+module.exports.getMatches = async (event) => {
   const { matches, degraded } = await loadMatches();
   return {
     statusCode: 200,
     headers: {
-      'Access-Control-Allow-Origin': '*',
+      ...corsHeaders(event),
     },
     body: JSON.stringify({
       matches,
@@ -355,7 +344,7 @@ module.exports.getMatchResult = async (event) => {
     return {
       statusCode: 400,
       headers: {
-        'Access-Control-Allow-Origin': '*',
+        ...corsHeaders(event),
       },
       body: JSON.stringify({ error: 'matchId is required' }),
     };
@@ -367,7 +356,7 @@ module.exports.getMatchResult = async (event) => {
     return {
       statusCode: 404,
       headers: {
-        'Access-Control-Allow-Origin': '*',
+        ...corsHeaders(event),
       },
       body: JSON.stringify({ error: 'Match not found' }),
     };
@@ -376,7 +365,7 @@ module.exports.getMatchResult = async (event) => {
   return {
     statusCode: 200,
     headers: {
-      'Access-Control-Allow-Origin': '*',
+      ...corsHeaders(event),
     },
     body: JSON.stringify({
       match,
@@ -711,7 +700,7 @@ module.exports.startMatch = async (event) => {
       return {
         statusCode: 400,
         headers: {
-          'Access-Control-Allow-Origin': '*',
+          ...corsHeaders(event),
         },
         body: JSON.stringify({ error: 'player1Id and player2Id are required' }),
       };
@@ -723,7 +712,7 @@ module.exports.startMatch = async (event) => {
       return {
         statusCode: 404,
         headers: {
-          'Access-Control-Allow-Origin': '*',
+          ...corsHeaders(event),
         },
         body: JSON.stringify({ error: 'One or both players not found' }),
       };
@@ -768,7 +757,7 @@ module.exports.startMatch = async (event) => {
     return {
       statusCode: 200,
       headers: {
-        'Access-Control-Allow-Origin': '*',
+        ...corsHeaders(event),
       },
       body: JSON.stringify({
         matchId,
@@ -782,49 +771,20 @@ module.exports.startMatch = async (event) => {
       }),
     };
   } catch (error) {
-    return errorResponse(500, 'Failed to start match', 'startMatch', error);
+    return errorResponse(500, 'Failed to start match', 'startMatch', error, event);
   }
 };
 
 const COMMENTARY_MAX_BODY_LENGTH = 10 * 1024; // これを超えるリクエストボディは即座に拒否する
-const COMMENTARY_TIMEOUT_MS = 5000; // Gemini APIの応答が遅い場合はモック解説にフォールバックする
 const COMMENTARY_CACHE_MAX_SIZE = 200;
 const commentaryCache = new Map();
-
-// gameState/actionから想定するフィールドのみを安全な型で取り出す。
-// 未検証の値をそのままプロンプトへ埋め込まない(プロンプトインジェクション対策)。
-function sanitizeGameStateForCommentary(gameState) {
-  if (!gameState || typeof gameState !== 'object') return {};
-  const toScoreLike = (value) => ({
-    p1: Number.isFinite(value?.p1) ? value.p1 : 0,
-    p2: Number.isFinite(value?.p2) ? value.p2 : 0,
-  });
-  const remainingChairs = Array.isArray(gameState.remainingChairs)
-    ? gameState.remainingChairs.filter((c) => Number.isInteger(c)).slice(0, GAME_RULES.TOTAL_CHAIRS)
-    : [];
-  return {
-    scores: toScoreLike(gameState.scores),
-    shocks: toScoreLike(gameState.shocks),
-    remainingChairs,
-    winner: typeof gameState.winner === 'string' ? gameState.winner.slice(0, 50) : '',
-  };
-}
-
-function sanitizeActionForCommentary(action) {
-  if (!action || typeof action !== 'object') return {};
-  return {
-    isHumanSetter: action.isHumanSetter === true,
-    chosenChair: Number.isInteger(action.chosenChair) ? action.chosenChair : null,
-    isShocked: action.isShocked === true,
-  };
-}
 
 module.exports.generateCommentary = async (event) => {
   try {
     if (event.body && event.body.length > COMMENTARY_MAX_BODY_LENGTH) {
       return {
         statusCode: 413,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ error: 'Request body too large' }),
       };
     }
@@ -846,7 +806,7 @@ module.exports.generateCommentary = async (event) => {
       console.warn('GEMINI_API is not configured, returning mock commentary.');
       return {
         statusCode: 200,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ commentary: generateMockCommentary() })
       };
     }
@@ -859,7 +819,7 @@ module.exports.generateCommentary = async (event) => {
       commentaryCache.set(cacheKey, cached);
       return {
         statusCode: 200,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ commentary: cached }),
       };
     }
@@ -870,19 +830,23 @@ module.exports.generateCommentary = async (event) => {
 この状況を踏まえて、熱く短く（1〜2文程度で）実況解説をしてください。`;
 
     try {
-      // npm workspacesでは依存が巻き上げられ、デプロイzipに含まれない場合がある。
-      // トップレベルでrequireするとhandler全体が起動失敗するため、実況生成の
-      // 内部でのみ読み込み、失敗時はモック実況へ縮退させる。
-      const { GoogleGenAI } = require('@google/genai');
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API });
-      const timeout = new Promise((_, reject) => {
-        setTimeout(() => reject(new Error('Gemini API timeout')), COMMENTARY_TIMEOUT_MS);
+      // Gemini課金の日次上限（issue #524）。キャッシュヒットは数えず、
+      // 実際にGeminiを呼ぶ場合だけカウンタを進める。上限到達時と
+      // カウンタ更新の失敗時は、Geminiを呼ばずモック実況へ縮退させる。
+      const withinDailyLimit = await incrementCommentaryCounter({
+        docClient,
+        UpdateCommand,
+        tableName: COMMENTARY_RATE_LIMIT_TABLE,
       });
-      const response = await Promise.race([
-        ai.models.generateContent({ model: 'gemini-2.5-flash', contents: prompt }),
-        timeout,
-      ]);
-      const text = response.text;
+      if (!withinDailyLimit) {
+        console.warn('Gemini commentary daily limit reached, returning mock commentary.');
+        return {
+          statusCode: 200,
+          headers: corsHeaders(event),
+          body: JSON.stringify({ commentary: generateMockCommentary() }),
+        };
+      }
+      const text = await requestGeminiCommentary(prompt);
       const commentary = text || generateMockCommentary();
 
       if (text) {
@@ -895,7 +859,7 @@ module.exports.generateCommentary = async (event) => {
       return {
         statusCode: 200,
         headers: {
-          'Access-Control-Allow-Origin': '*',
+          ...corsHeaders(event),
         },
         body: JSON.stringify({ commentary }),
       };
@@ -904,82 +868,15 @@ module.exports.generateCommentary = async (event) => {
       return {
         statusCode: 200,
         headers: {
-          'Access-Control-Allow-Origin': '*',
+          ...corsHeaders(event),
         },
         body: JSON.stringify({ commentary: generateMockCommentary() }),
       };
     }
   } catch (error) {
-    return errorResponse(500, 'Failed to generate commentary', 'generateCommentary', error);
+    return errorResponse(500, 'Failed to generate commentary', 'generateCommentary', error, event);
   }
 };
-
-function validateSaveMatchRequiredFields(matchId, player1Id, player2Id, winnerId) {
-  if (!matchId || !player1Id || !player2Id || !winnerId) {
-    return 'Missing parameters';
-  }
-  return undefined;
-}
-
-function validateSaveMatchWinnerId(player1Id, player2Id, winnerId) {
-  if (winnerId !== player1Id && winnerId !== player2Id && winnerId !== 'draw') {
-    return 'winnerId must be player1Id, player2Id, or "draw"';
-  }
-  return undefined;
-}
-
-function validateSaveMatchScoreFields(scores, shocks) {
-  const isNonNegativeInt = (value) => Number.isInteger(value) && value >= 0;
-  const isValidScoreOrShockField = (value) =>
-    value === undefined ||
-    (typeof value === 'object' && value !== null &&
-      isNonNegativeInt(value.p1) && isNonNegativeInt(value.p2));
-
-  if (!isValidScoreOrShockField(scores) || !isValidScoreOrShockField(shocks)) {
-    return 'scores and shocks must be objects with non-negative integer p1/p2 fields';
-  }
-  return undefined;
-}
-
-function validateSaveMatchMode(mode) {
-  if (mode !== undefined && mode !== 'human' && mode !== 'pvp') {
-    return 'mode must be "human" or "pvp"';
-  }
-  return undefined;
-}
-
-function validateSaveMatchLogs(logs) {
-  if (logs === undefined) return undefined;
-  if (!Array.isArray(logs)) {
-    return 'logs must be an array';
-  }
-
-  const seenChairs = new Set();
-  for (const log of logs) {
-    const chosenChair = log && log.chosenChair;
-    if (chosenChair === undefined) continue;
-
-    const isValidChair = Number.isInteger(chosenChair) && chosenChair >= 1 && chosenChair <= GAME_RULES.TOTAL_CHAIRS;
-    if (!isValidChair || seenChairs.has(chosenChair)) {
-      return 'logs contain an invalid or duplicate chosenChair';
-    }
-    seenChairs.add(chosenChair);
-  }
-  return undefined;
-}
-
-// saveMatchのリクエストボディを検証し、問題があればクライアント向け
-// エラーメッセージを返す。問題なければundefinedを返す。
-function validateSaveMatchRequest(body) {
-  const { matchId, player1Id, player2Id, winnerId, scores, shocks, logs, mode } = body;
-  return (
-    validateSaveMatchRequiredFields(matchId, player1Id, player2Id, winnerId) ||
-    validateSaveMatchWinnerId(player1Id, player2Id, winnerId) ||
-    validateSaveMatchScoreFields(scores, shocks) ||
-    validateSaveMatchMode(mode) ||
-    validateSaveMatchLogs(logs)
-  );
-}
 
 // 人間対AI戦の場合のみ、AI側のレーティング変動を計画する(DBへは書かない)。
 // PVP等、両者が人間の疑似プレイヤーの場合はnullを返す。
@@ -1050,12 +947,12 @@ module.exports.saveMatch = async (event) => {
     const body = event.body ? JSON.parse(event.body) : {};
     const { matchId, player1Id, player2Id, winnerId, scores, shocks, logs, mode } = body;
 
-    const validationError = validateSaveMatchRequest(body);
+    const validationError = validateSaveMatchRequest(body, isHumanPseudoPlayerId);
     if (validationError) {
       return {
         statusCode: 400,
         headers: {
-          'Access-Control-Allow-Origin': '*',
+          ...corsHeaders(event),
         },
         body: JSON.stringify({ error: validationError }),
       };
@@ -1070,7 +967,7 @@ module.exports.saveMatch = async (event) => {
       return {
         statusCode: 404,
         headers: {
-          'Access-Control-Allow-Origin': '*',
+          ...corsHeaders(event),
         },
         body: JSON.stringify({ error: 'One or both players not found' }),
       };
@@ -1100,7 +997,7 @@ module.exports.saveMatch = async (event) => {
       const existing = await getMatchById(matchId);
       return {
         statusCode: 200,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ success: true, match: existing || newMatch, duplicate: true }),
       };
     }
@@ -1108,12 +1005,12 @@ module.exports.saveMatch = async (event) => {
     return {
       statusCode: 200,
       headers: {
-        'Access-Control-Allow-Origin': '*',
+        ...corsHeaders(event),
       },
       body: JSON.stringify({ success: true, match: newMatch }),
     };
   } catch (error) {
-    return errorResponse(500, 'Failed to save match', 'saveMatch', error);
+    return errorResponse(500, 'Failed to save match', 'saveMatch', error, event);
   }
 };
 
@@ -1129,7 +1026,7 @@ module.exports.reportClientError = async (event) => {
     if (!payload) {
       return {
         statusCode: 400,
-        headers: { 'Access-Control-Allow-Origin': '*' },
+        headers: corsHeaders(event),
         body: JSON.stringify({ error: 'Missing parameters' }),
       };
     }
@@ -1139,10 +1036,10 @@ module.exports.reportClientError = async (event) => {
 
     return {
       statusCode: 200,
-      headers: { 'Access-Control-Allow-Origin': '*' },
+      headers: corsHeaders(event),
       body: JSON.stringify({ message: 'Error reported successfully' }),
     };
   } catch (error) {
-    return errorResponse(500, 'Failed to report client error', 'reportClientError', error);
+    return errorResponse(500, 'Failed to report client error', 'reportClientError', error, event);
   }
 };

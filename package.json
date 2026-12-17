@@ -7,7 +7,8 @@
   ],
   "scripts": {
     "lint": "commitlint --last --verbose",
-    "test": "npm run test -w frontend && npm run test -w backend"
+    "test": "npm run test -w frontend && npm run test -w backend",
+    "preflight": "npm run lint -w frontend && npm run lint -w backend && npm run typecheck -w frontend && npm test"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.0.0",

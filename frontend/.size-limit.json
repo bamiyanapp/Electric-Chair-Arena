@@ -1,0 +1,8 @@
+[
+  {
+    "name": "frontend JS chunks (gzip)",
+    "path": "out/_next/static/chunks/*.js",
+    "limit": "240 kB",
+    "gzip": true
+  }
+]

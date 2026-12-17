@@ -6,6 +6,15 @@ import { GAME_RULES } from '@/constants/rules';
 import formatBuildTime from '@/lib/formatBuildTime.js';
 import { fetchWithTimeout, SAVE_MATCH_TIMEOUT_MS } from '@/lib/fetchWithTimeout';
 import { prependMatch } from '@/lib/matchHistory';
+import type { Player, GameLog, OpponentHistory, MatchResult, MatchRecord } from '@/game/types';
+import { applyTurn, buildOpponentHistory, getCurrentRemainingChairs, resolveWinner } from '@/game/engine';
+import {
+  ACTIVE_MATCH_STORAGE_KEY,
+  LEGACY_MOCK_MATCH_ID,
+  MATCHES_STORAGE_KEY,
+  isValidMatchResult,
+  parseStoredMatches,
+} from '@/game/storage';
 
 const DEFAULT_API_URL = 'http://localhost:3000/dev';
 let hasWarnedMissingApiUrl = false;
@@ -13,6 +22,11 @@ let hasWarnedMissingApiUrl = false;
 // バックエンド未接続時、選択したAIとは無関係な完全ランダムへフォールバックしたことを
 // プレイヤーに明示するためのバナー文言。
 const OFFLINE_FALLBACK_MESSAGE = 'オフラインモード: バックエンドに接続できないため、ランダムAIと対戦しています。';
+
+// 一覧系API（プレイヤー・ランキング・過去試合）が失敗、または縮退応答
+// （degraded: true）の場合に表示する案内（issue #521）。モックの戦績や
+// ローカル保存分を実データのように見せないための表示である。
+const BACKEND_UNAVAILABLE_MESSAGE = 'サーバーに接続できないため、参考データを表示しています。';
 
 // ルール説明モーダル・ゲーム内サマリーで使う説明文。数値はGAME_RULESから
 // 都度埋め込むため、rules.tsの値と乖離しない。
@@ -48,42 +62,6 @@ function getApiUrl(): string {
   }
   return apiUrl || DEFAULT_API_URL;
 }
-
-type Player = {
-  playerId: string;
-  name: string;
-  type: string;
-  rating: number;
-  winCount: number;
-  matchCount: number;
-};
-
-type GameLog = {
-  turn: number;
-  isHumanSetter: boolean;
-  chosenChair: number;
-  isShocked: boolean;
-  remainingChairs: number[];
-  scores?: { p1: number; p2: number };
-  shocks?: { p1: number; p2: number };
-  reasoning?: string;
-};
-
-// issue #167: AIへ渡す、人間(対戦相手)の観測済み行動履歴。
-type OpponentAction = { chosenChair: number; availableChairs: number[] };
-type OpponentHistory = { setterActions: OpponentAction[]; chooserActions: OpponentAction[] };
-
-type MatchResult = {
-  matchId: string;
-  mode: 'human' | 'pvp';
-  player1: Player;
-  player2: Player;
-  winner: string;
-  ratingDiff: number;
-  scores: { p1: number; p2: number };
-  shocks: { p1: number; p2: number };
-  logs: GameLog[];
-};
 
 // 対戦結果画面（人間対AI）の勝者表示名を解決する。
 function getResultWinnerLabel(winner: string, players: Player[]): string | undefined {
@@ -130,80 +108,13 @@ type GameTurnOutcome = {
   aiReasoning?: string;
 };
 
-type MatchRecord = {
-  matchId: string;
-  player1Id: string;
-  player2Id: string;
-  winnerId: string;
-  ratingDiff: number;
-  createdAt: string;
-  logs: GameLog[];
-  scores?: { p1: number; p2: number };
-  shocks?: { p1: number; p2: number };
-  // 新規保存分にのみ付与される明示的なモード。matchIdの文字列prefixに
-  // 頼らずモードを判定するための型付きフィールド。無い場合(旧データ)は
-  // 呼び出し側でmatchIdからの推測にフォールバックする。
-  mode?: 'human' | 'pvp';
-};
-
-function isValidGameLog(value: unknown): value is GameLog {
-  if (!value || typeof value !== 'object') return false;
-  const log = value as Record<string, unknown>;
+// バックエンド未接続の案内（issue #521）。ロビー・ランキング・過去の
+// スコアボード一覧で共通に使う。
+function BackendUnavailableNotice() {
   return (
-    typeof log.turn === 'number' &&
-    typeof log.isHumanSetter === 'boolean' &&
-    typeof log.chosenChair === 'number' &&
-    typeof log.isShocked === 'boolean' &&
-    Array.isArray(log.remainingChairs)
-  );
-}
-
-// localStorageの内容は手動編集や旧スキーマとの混在で壊れている可能性があるため、
-// BaseballScoreboardへ渡す前に構造を検証し、壊れた要素は読み捨てる。
-function isValidMatchRecord(value: unknown): value is MatchRecord {
-  if (!value || typeof value !== 'object') return false;
-  const record = value as Record<string, unknown>;
-  return (
-    typeof record.matchId === 'string' &&
-    typeof record.player1Id === 'string' &&
-    typeof record.player2Id === 'string' &&
-    typeof record.winnerId === 'string' &&
-    typeof record.ratingDiff === 'number' &&
-    typeof record.createdAt === 'string' &&
-    Array.isArray(record.logs) &&
-    record.logs.every(isValidGameLog) &&
-    (record.mode === undefined || record.mode === 'human' || record.mode === 'pvp')
-  );
-}
-
-function parseStoredMatches(raw: string): MatchRecord[] {
-  const parsed: unknown = JSON.parse(raw);
-  if (!Array.isArray(parsed)) return [];
-  return parsed.filter(isValidMatchRecord);
-}
-
-// 進行中の試合をリロードをまたいで復元できるよう、sessionStorageに保存する際のキー。
-const ACTIVE_MATCH_STORAGE_KEY = 'electric_chair_active_match';
-
-// sessionStorageの内容は手動編集や旧スキーマとの混在で壊れている可能性があるため、
-// 復帰処理に使う前に構造を検証する。
-function isValidPlayer(value: unknown): value is Player {
-  if (!value || typeof value !== 'object') return false;
-  const p = value as Record<string, unknown>;
-  return typeof p.playerId === 'string' && typeof p.name === 'string';
-}
-
-function isValidMatchResult(value: unknown): value is MatchResult {
-  if (!value || typeof value !== 'object') return false;
-  const m = value as Record<string, unknown>;
-  return (
-    typeof m.matchId === 'string' &&
-    (m.mode === 'human' || m.mode === 'pvp') &&
-    isValidPlayer(m.player1) && isValidPlayer(m.player2) &&
-    typeof m.winner === 'string' &&
-    !!m.scores && typeof (m.scores as Record<string, unknown>).p1 === 'number' &&
-    !!m.shocks && typeof (m.shocks as Record<string, unknown>).p1 === 'number' &&
-    Array.isArray(m.logs) && m.logs.every(isValidGameLog)
+    <p role="status" className="mb-4 rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800">
+      {BACKEND_UNAVAILABLE_MESSAGE}
+    </p>
   );
 }
 
@@ -261,68 +172,6 @@ function BaseballScoreboard({ match }: { match: MatchResult }) {
       </table>
     </div>
   );
-}
-
-// 直近ログの残り椅子(無ければ全椅子)を返す。ChairBoardの表示と
-// 各モードのターン処理の両方から参照されるため共通化する。
-function getCurrentRemainingChairs(match: MatchResult): number[] {
-  return match.logs.length > 0
-    ? match.logs[match.logs.length - 1].remainingChairs
-    : Array.from({ length: GAME_RULES.TOTAL_CHAIRS }, (_, i) => i + 1);
-}
-
-// issue #167: matchResultの対戦ログから、人間(対戦相手)の観測済み行動履歴を
-// 構築する。AIは常にplayer2として対局するため、「人間=player1」の行動を
-// 抽出する。選択者の行動(座った椅子)は常に公開情報だが、設置者の行動
-// (罠を張った椅子)は感電しない限り明かされないため、isShockedの場合のみ
-// setterActionsへ加える。
-function buildOpponentHistory(match: MatchResult): OpponentHistory {
-  const setterActions: OpponentAction[] = [];
-  const chooserActions: OpponentAction[] = [];
-  const allChairs = Array.from({ length: GAME_RULES.TOTAL_CHAIRS }, (_, i) => i + 1);
-
-  match.logs.forEach((log, i) => {
-    const availableChairsBeforeTurn = i === 0 ? allChairs : match.logs[i - 1].remainingChairs;
-    if (log.isHumanSetter) {
-      // 人間が設置者、AIが選択者だったターン: chosenChairはAIの選択。
-      // 感電した場合のみ、それが人間の罠の位置として明かされる。
-      if (log.isShocked) {
-        setterActions.push({ chosenChair: log.chosenChair, availableChairs: availableChairsBeforeTurn });
-      }
-    } else {
-      // AIが設置者、人間が選択者だったターン: chosenChairは人間の選択(常に公開情報)。
-      chooserActions.push({ chosenChair: log.chosenChair, availableChairs: availableChairsBeforeTurn });
-    }
-  });
-
-  return { setterActions, chooserActions };
-}
-
-// 勝敗判定。p1/p2どちらの視点でも同一ロジックを使えるよう、
-// 勝者として返すID文字列は呼び出し側から渡す(人間対AIモードは'human'/相手AIのID、
-// PVPモードは'p1'/'p2')。
-function resolveWinner(
-  scores: { p1: number; p2: number },
-  shocks: { p1: number; p2: number },
-  remainingChairsCount: number,
-  playerIds: { p1: string; p2: string }
-): string {
-  if (shocks.p1 >= GAME_RULES.MAX_SHOCKS || scores.p2 >= GAME_RULES.WINNING_SCORE) {
-    return playerIds.p2;
-  }
-  if (shocks.p2 >= GAME_RULES.MAX_SHOCKS || scores.p1 >= GAME_RULES.WINNING_SCORE) {
-    return playerIds.p1;
-  }
-  if (remainingChairsCount <= GAME_RULES.MIN_CHAIRS_TO_END) {
-    if (scores.p1 !== scores.p2) {
-      return scores.p1 > scores.p2 ? playerIds.p1 : playerIds.p2;
-    }
-    if (shocks.p1 !== shocks.p2) {
-      return shocks.p1 < shocks.p2 ? playerIds.p1 : playerIds.p2;
-    }
-    return 'draw';
-  }
-  return '';
 }
 
 type ChairVisualStatus =
@@ -588,8 +437,108 @@ function computeIsGameActive(currentView: ViewName, matchResult: MatchResult | n
   );
 }
 
+// モーダルダイアログ（issue #531）。ネイティブの<dialog>とshowModal()が
+// 使える環境では、フォーカスの閉じ込め・Escでのクローズ・背面の不活性化を
+// ブラウザに任せる。使えない環境（古いブラウザ・jsdom等）では、
+// role="dialog"のdivへフォールバックし、EscとTabの閉じ込めを自前で行う。
+// 閉じた時は、開く前にフォーカスがあった要素へ戻す。
+function Modal({
+  labelledBy,
+  onClose,
+  children,
+}: {
+  labelledBy: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  const dialogRef = React.useRef<HTMLDialogElement | null>(null);
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const supportsNativeDialog =
+    typeof HTMLDialogElement !== 'undefined' &&
+    typeof HTMLDialogElement.prototype.showModal === 'function';
+
+  React.useEffect(() => {
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    if (supportsNativeDialog && dialogRef.current && !dialogRef.current.open) {
+      dialogRef.current.showModal();
+    }
+    const container = dialogRef.current || containerRef.current;
+    const firstFocusable = container?.querySelector<HTMLElement>(
+      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+    );
+    (firstFocusable || container)?.focus();
+    return () => {
+      previouslyFocused?.focus?.();
+    };
+  }, [supportsNativeDialog]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (supportsNativeDialog) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const focusable = Array.from(
+      containerRef.current?.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      ) || []
+    ).filter((el) => !el.hasAttribute('disabled'));
+    if (focusable.length === 0) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
+  if (supportsNativeDialog) {
+    return (
+      <dialog
+        ref={dialogRef}
+        aria-labelledby={labelledBy}
+        onCancel={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+        onClick={(e) => {
+          if (e.target === dialogRef.current) onClose();
+        }}
+        className="m-auto rounded-xl bg-transparent p-0 backdrop:bg-black/50"
+      >
+        {children}
+      </dialog>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      onClick={onClose}
+      onKeyDown={handleKeyDown}
+    >
+      <div
+        ref={containerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={labelledBy}
+        tabIndex={-1}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function LobbyView({
   players,
+  isBackendUnavailable,
   onShowRules,
   onStartHumanVsAi,
   onStartPvp,
@@ -597,6 +546,7 @@ function LobbyView({
   onShowScoreboards,
 }: {
   players: Player[];
+  isBackendUnavailable: boolean;
   onShowRules: () => void;
   onStartHumanVsAi: () => void;
   onStartPvp: () => void;
@@ -605,6 +555,7 @@ function LobbyView({
 }) {
   return (
     <div className="space-y-6">
+      {isBackendUnavailable && <BackendUnavailableNotice />}
       <div className="text-center">
         <button onClick={onShowRules} className="text-sm text-blue-600 hover:underline font-medium">📖 ルール説明</button>
       </div>
@@ -717,13 +668,14 @@ function ResultView({
   );
 }
 
-function LeaderboardView({ leaderboard, onBack }: { leaderboard: Player[]; onBack: () => void }) {
+function LeaderboardView({ leaderboard, isBackendUnavailable, onBack }: { leaderboard: Player[]; isBackendUnavailable: boolean; onBack: () => void }) {
   return (
     <section className="bg-white p-6 rounded-xl shadow-sm border border-gray-200">
       <div className="flex justify-between items-center mb-6">
         <h2 className="text-2xl font-semibold">リーダーボード</h2>
         <button onClick={onBack} className="text-gray-500 hover:underline">ロビーへ戻る</button>
       </div>
+      {isBackendUnavailable && <BackendUnavailableNotice />}
 
       <div className="overflow-x-auto">
         <table className="w-full text-left border-collapse">
@@ -756,10 +708,12 @@ function LeaderboardView({ leaderboard, onBack }: { leaderboard: Player[]; onBac
 function ScoreboardsView({
   matchesList,
   players,
+  isBackendUnavailable,
   onBack,
 }: {
   matchesList: MatchRecord[];
   players: Player[];
+  isBackendUnavailable: boolean;
   onBack: () => void;
 }) {
   return (
@@ -768,9 +722,10 @@ function ScoreboardsView({
         <h2 className="text-2xl font-semibold">過去のスコアボード一覧</h2>
         <button onClick={onBack} className="text-gray-500 hover:underline">ロビーへ戻る</button>
       </div>
+      {isBackendUnavailable && <BackendUnavailableNotice />}
 
       {matchesList.length === 0 ? (
-        <p className="text-center text-gray-500 py-8">過去の対戦記録がありません。</p>
+        <p className="text-center text-gray-500 py-8">まだ試合がありません。</p>
       ) : (
         <div className="space-y-8">
           {matchesList.map(m => {
@@ -1270,6 +1225,8 @@ export function HomeContent() {
   const [players, setPlayers] = useState<Player[]>([]);
   const [leaderboard, setLeaderboard] = useState<Player[]>([]);
   const [matchesList, setMatchesList] = useState<MatchRecord[]>([]);
+  // 一覧系APIの失敗・縮退応答時に立て、成功時に下ろす（issue #521）。
+  const [isBackendUnavailable, setIsBackendUnavailable] = useState(false);
   
   const [player2Id, setPlayer2Id] = useState<string>('');
   
@@ -1280,6 +1237,7 @@ export function HomeContent() {
   // リロード等で失われた進行中の試合をsessionStorageから復元できる場合に保持する
   const [resumableMatch, setResumableMatch] = useState<MatchResult | null>(null);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
 
   // マウント時に一度だけ、保存済みのミュート設定を復元する
@@ -1441,54 +1399,21 @@ export function HomeContent() {
       const res = await fetchWithTimeout(`${apiUrl}/get-matches`);
       if (res.ok) {
         const data = await res.json();
-        setMatchesList(data.matches || []);
+        setMatchesList((data.matches || []).filter((m: MatchRecord) => m.matchId !== LEGACY_MOCK_MATCH_ID));
+        setIsBackendUnavailable(data.degraded === true);
         return;
       }
     } catch (e) {
       console.warn('API call failed, fallback to local storage', e);
     }
-    
-    // APIが呼べない場合はLocalStorageから取得
+    setIsBackendUnavailable(true);
+
+    // APIが呼べない場合はLocalStorageから取得する。保存分も無ければ空状態を
+    // 表示する。架空の試合を生成して実データのように見せることはしない
+    // （issue #521）。
     try {
-      const localMatches = localStorage.getItem('electric_chair_matches');
-      if (localMatches) {
-        setMatchesList(parseStoredMatches(localMatches));
-      } else {
-        // 初期モックデータ
-        const mockMatches: MatchRecord[] = [
-          {
-            matchId: 'match-1718970000000',
-            player1Id: 'ai-okano',
-            player2Id: 'ai-junior',
-            winnerId: 'ai-junior',
-            ratingDiff: 16,
-            createdAt: new Date().toISOString(),
-            logs: [
-              {
-                turn: 1,
-                isHumanSetter: false,
-                chosenChair: 6,
-                isShocked: false,
-                remainingChairs: [1,2,3,4,5,7,8,9,10,11,12],
-                scores: { p1: 0, p2: 6 },
-                shocks: { p1: 0, p2: 0 }
-              },
-              {
-                turn: 2,
-                isHumanSetter: false,
-                chosenChair: 10,
-                isShocked: true,
-                remainingChairs: [1,2,3,4,5,7,8,9,11,12],
-                scores: { p1: 0, p2: 6 },
-                shocks: { p1: 1, p2: 0 }
-              }
-            ]
-          }
-        ];
-        setMatchesList(mockMatches);
-        // モックデータをLocalStorageにも保存しておく
-        localStorage.setItem('electric_chair_matches', JSON.stringify(mockMatches));
-      }
+      const localMatches = localStorage.getItem(MATCHES_STORAGE_KEY);
+      setMatchesList(localMatches ? parseStoredMatches(localMatches) : []);
     } catch (e) {
       console.warn('Failed to parse local matches', e);
       setMatchesList([]);
@@ -1511,10 +1436,10 @@ export function HomeContent() {
 
     // 常にLocalStorageにも保存する（最新100件まで。issue #535）
     try {
-      const localMatches = localStorage.getItem('electric_chair_matches');
+      const localMatches = localStorage.getItem(MATCHES_STORAGE_KEY);
       const parsedMatches = localMatches ? parseStoredMatches(localMatches) : [];
       localStorage.setItem(
-        'electric_chair_matches',
+        MATCHES_STORAGE_KEY,
         JSON.stringify(prependMatch(parsedMatches, matchRecord))
       );
     } catch (e) {
@@ -1613,6 +1538,7 @@ export function HomeContent() {
         const data = await res.json();
         const fetchedPlayers: Player[] = data.players || [];
         if (fetchedPlayers.length > 0) {
+          setIsBackendUnavailable(data.degraded === true);
           return applyFetchedPlayers(fetchedPlayers);
         }
       }
@@ -1620,6 +1546,7 @@ export function HomeContent() {
       console.warn('Failed to fetch players, falling back to mock data', e);
     }
 
+    setIsBackendUnavailable(true);
     return applyFetchedPlayers(getMockPlayers());
   };
 
@@ -1632,6 +1559,7 @@ export function HomeContent() {
         const fetchedLeaderboard: Player[] = data.leaderboard || [];
         if (fetchedLeaderboard.length > 0) {
           setLeaderboard(fetchedLeaderboard);
+          setIsBackendUnavailable(data.degraded === true);
           return;
         }
       }
@@ -1639,6 +1567,7 @@ export function HomeContent() {
       console.warn('Failed to fetch leaderboard, falling back to mock data', e);
     }
 
+    setIsBackendUnavailable(true);
     setLeaderboard([...players].sort((a, b) => b.rating - a.rating));
   };
 
@@ -1701,16 +1630,24 @@ export function HomeContent() {
   }, [isGameActive]);
 
   // 進行中の試合を持ったままロビーへ戻ろうとした場合のみ確認ダイアログを出す
-  const handleLeaveActiveMatch = () => {
-    const hasUnfinishedMatch = isGameActive && !!matchResult && !matchResult.winner;
-    if (hasUnfinishedMatch && !window.confirm('進行中の試合は失われます。ロビーへ戻りますか？')) {
-      return;
-    }
+  const leaveToLobby = () => {
+    setShowLeaveConfirm(false);
     // matchResultを残したままロビーへ戻ると、再度同じモードへ入った際に
     // isGameActiveが真のままになり、対戦相手選択画面をスキップして
     // 直前の(決着済みの)試合結果表示にジャンプしてしまう。
     setMatchResult(null);
     setCurrentView('LOBBY');
+  };
+
+  const handleLeaveActiveMatch = () => {
+    const hasUnfinishedMatch = isGameActive && !!matchResult && !matchResult.winner;
+    if (hasUnfinishedMatch) {
+      // window.confirmではなく、アプリの見た目に揃えたダイアログで確認する
+      // （issue #531）。beforeunloadの離脱警告はブラウザ標準のままである。
+      setShowLeaveConfirm(true);
+      return;
+    }
+    leaveToLobby();
   };
 
   const handleResumeMatch = () => {
@@ -1835,31 +1772,19 @@ export function HomeContent() {
     await sleep(1500);
     if (matchTokenRef.current !== token) return;
 
-    const newScores = { ...matchResult.scores };
-    const newShocks = { ...matchResult.shocks };
-    let nextRemainingChairs = [...currentRemainingChairs];
+    const { scores: newScores, shocks: newShocks, remainingChairs: nextRemainingChairs } = applyTurn(
+      { scores: matchResult.scores, shocks: matchResult.shocks, remainingChairs: currentRemainingChairs },
+      { chooser: isP1Setter ? 'p2' : 'p1', chosenChair: chosen, isShocked }
+    );
 
     if (isShocked) {
       setShockedChair(chosen);
-      if (!isP1Setter) {
-        newShocks.p1 += 1;
-        newScores.p1 = 0;
-      } else {
-        newShocks.p2 += 1;
-        newScores.p2 = 0;
-      }
       playSound('/Electric_Shock.mp3');
       setPvpStatusMessage(`⚡ ビリビリ！ ${!isP1Setter ? 'プレイヤー1' : 'プレイヤー2'}は椅子 ${chosen} を選び、感電しました！`);
     } else {
-      if (!isP1Setter) {
-        newScores.p1 += chosen;
-      } else {
-        newScores.p2 += chosen;
-      }
       playSound('/success.mp3');
       setPvpStatusMessage(`🎉 セーフ！ ${!isP1Setter ? 'プレイヤー1' : 'プレイヤー2'}は椅子 ${chosen} を選びました。(+${chosen}点)`);
     }
-    nextRemainingChairs = nextRemainingChairs.filter(c => c !== chosen);
 
     const winner = resolveWinner(newScores, newShocks, nextRemainingChairs.length, { p1: 'p1', p2: 'p2' });
 
@@ -1966,22 +1891,20 @@ export function HomeContent() {
     await sleep(1500);
     if (matchTokenRef.current !== token) return undefined;
 
-    const newScores = { ...matchResult.scores };
-    const newShocks = { ...matchResult.shocks };
+    const { scores: newScores, shocks: newShocks, remainingChairs: nextRemainingChairs } = applyTurn(
+      { scores: matchResult.scores, shocks: matchResult.shocks, remainingChairs: currentRemainingChairs },
+      { chooser: 'p2', chosenChair: aiChosenChair, isShocked }
+    );
 
     setGameStep('SHOW_RESULT');
     if (isShocked) {
       setShockedChair(aiChosenChair);
-      newShocks.p2 += 1;
-      newScores.p2 = 0;
       playSound('/Electric_Shock.mp3');
       setStatusMessage(`⚡ ビリビリ！ AIは椅子 ${aiChosenChair} を選び、感電しました！`);
     } else {
-      newScores.p2 += aiChosenChair;
       playSound('/success.mp3');
       setStatusMessage(`🎉 セーフ！ AIは椅子 ${aiChosenChair} を選びました。(+${aiChosenChair}点)`);
     }
-    const nextRemainingChairs = currentRemainingChairs.filter(c => c !== aiChosenChair);
 
     return { newScores, newShocks, nextRemainingChairs, chosenChair: aiChosenChair, isShocked, aiReasoning };
   };
@@ -2014,22 +1937,20 @@ export function HomeContent() {
 
     const isShocked = aiSetChairs.includes(humanChosenChair);
 
-    const newScores = { ...matchResult.scores };
-    const newShocks = { ...matchResult.shocks };
+    const { scores: newScores, shocks: newShocks, remainingChairs: nextRemainingChairs } = applyTurn(
+      { scores: matchResult.scores, shocks: matchResult.shocks, remainingChairs: currentRemainingChairs },
+      { chooser: 'p1', chosenChair: humanChosenChair, isShocked }
+    );
 
     setGameStep('SHOW_RESULT');
     if (isShocked) {
       setShockedChair(humanChosenChair);
-      newShocks.p1 += 1;
-      newScores.p1 = 0;
       playSound('/Electric_Shock.mp3');
       setStatusMessage(`⚡ ビリビリ！あなたが選んだ椅子 ${humanChosenChair} には電流が仕掛けられていました！`);
     } else {
-      newScores.p1 += humanChosenChair;
       playSound('/success.mp3');
       setStatusMessage(`🎉 セーフ！椅子 ${humanChosenChair} に座りました。(+${humanChosenChair}点)`);
     }
-    const nextRemainingChairs = currentRemainingChairs.filter(c => c !== humanChosenChair);
 
     return { newScores, newShocks, nextRemainingChairs, chosenChair: humanChosenChair, isShocked, aiSetChairsForReveal: aiSetChairs, aiReasoning };
   };
@@ -2098,6 +2019,7 @@ export function HomeContent() {
         return (
           <LobbyView
             players={players}
+            isBackendUnavailable={isBackendUnavailable}
             onShowRules={() => setShowRulesModal(true)}
             onStartHumanVsAi={() => setCurrentView('GAME')}
             onStartPvp={() => setCurrentView('PVP_GAME')}
@@ -2116,9 +2038,9 @@ export function HomeContent() {
           />
         );
       case 'LEADERBOARD':
-        return <LeaderboardView leaderboard={leaderboard} onBack={handleLeaveActiveMatch} />;
+        return <LeaderboardView leaderboard={leaderboard} isBackendUnavailable={isBackendUnavailable} onBack={handleLeaveActiveMatch} />;
       case 'SCOREBOARDS':
-        return <ScoreboardsView matchesList={matchesList} players={players} onBack={handleLeaveActiveMatch} />;
+        return <ScoreboardsView matchesList={matchesList} players={players} isBackendUnavailable={isBackendUnavailable} onBack={handleLeaveActiveMatch} />;
       case 'PVP_GAME':
         return (
           <PvpGameView
@@ -2167,22 +2089,22 @@ export function HomeContent() {
   return (
     <main className="min-h-screen p-4 sm:p-8 bg-gray-50 text-gray-900 font-sans">
       {resumableMatch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <Modal labelledBy="resume-match-title" onClose={handleDiscardResumableMatch}>
           <div className="bg-white rounded-xl shadow-lg p-6 max-w-sm w-full text-center space-y-4">
-            <h3 className="text-lg font-bold text-gray-900">前回の試合を再開しますか？</h3>
+            <h3 id="resume-match-title" className="text-lg font-bold text-gray-900">前回の試合を再開しますか？</h3>
             <p className="text-sm text-gray-600">リロード等により中断された対戦が見つかりました。</p>
             <div className="flex gap-3 justify-center">
               <button onClick={handleResumeMatch} className="px-4 py-2 bg-green-600 text-white font-bold rounded-md hover:bg-green-700">再開する</button>
               <button onClick={handleDiscardResumableMatch} className="px-4 py-2 bg-gray-200 text-gray-700 font-bold rounded-md hover:bg-gray-300">破棄する</button>
             </div>
           </div>
-        </div>
+        </Modal>
       )}
       {showRulesModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setShowRulesModal(false)}>
-          <div className="bg-white rounded-xl shadow-lg p-6 max-w-md w-full space-y-4" onClick={(e) => e.stopPropagation()}>
+        <Modal labelledBy="rules-title" onClose={() => setShowRulesModal(false)}>
+          <div className="bg-white rounded-xl shadow-lg p-6 max-w-md w-full space-y-4">
             <div className="flex justify-between items-center">
-              <h3 className="text-lg font-bold text-gray-900">ルール説明</h3>
+              <h3 id="rules-title" className="text-lg font-bold text-gray-900">ルール説明</h3>
               <button onClick={() => setShowRulesModal(false)} aria-label="閉じる" className="text-gray-400 hover:text-gray-600 text-xl leading-none">×</button>
             </div>
             <ul className="space-y-3 text-sm text-gray-700 text-left list-disc list-inside">
@@ -2192,7 +2114,19 @@ export function HomeContent() {
             </ul>
             <button onClick={() => setShowRulesModal(false)} className="w-full px-4 py-2 bg-blue-600 text-white font-bold rounded-md hover:bg-blue-700">閉じる</button>
           </div>
-        </div>
+        </Modal>
+      )}
+      {showLeaveConfirm && (
+        <Modal labelledBy="leave-confirm-title" onClose={() => setShowLeaveConfirm(false)}>
+          <div className="bg-white rounded-xl shadow-lg p-6 max-w-sm w-full text-center space-y-4">
+            <h3 id="leave-confirm-title" className="text-lg font-bold text-gray-900">ロビーへ戻りますか？</h3>
+            <p className="text-sm text-gray-600">進行中の試合は失われます。</p>
+            <div className="flex gap-3 justify-center">
+              <button onClick={leaveToLobby} className="px-4 py-2 bg-red-600 text-white font-bold rounded-md hover:bg-red-700">ロビーへ戻る</button>
+              <button onClick={() => setShowLeaveConfirm(false)} className="px-4 py-2 bg-gray-200 text-gray-700 font-bold rounded-md hover:bg-gray-300">キャンセル</button>
+            </div>
+          </div>
+        </Modal>
       )}
       <button
         onClick={handleToggleMute}

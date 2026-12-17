@@ -14,11 +14,20 @@ test.describe('ロビー画面', () => {
     await captureScreenshot(page, 'lobby', { caption: 'ロビー画面', testInfo });
   });
 
-  test('ルール説明モーダルの開閉ができる', async ({ page }) => {
+  test('バックエンド未接続時は参考データである旨の案内が表示される', async ({ page }, testInfo) => {
+    await page.goto('./');
+
+    await expect(page.getByRole('status')).toContainText('参考データを表示しています');
+    await captureScreenshot(page, 'lobby-backend-unavailable', { caption: 'ロビー画面（バックエンド未接続）', testInfo });
+  });
+
+  test('ルール説明モーダルの開閉ができる', async ({ page }, testInfo) => {
     await page.goto('./');
 
     await page.getByRole('button', { name: /ルール説明/ }).click();
+    await expect(page.getByRole('dialog', { name: 'ルール説明' })).toBeVisible();
     await expect(page.getByText(GAME_RULE_TEXT)).toBeVisible();
+    await captureScreenshot(page, 'rules-modal', { caption: 'ルール説明モーダル', testInfo });
 
     await page.getByRole('button', { name: '閉じる' }).first().click();
     await expect(page.getByText(GAME_RULE_TEXT)).toHaveCount(0);

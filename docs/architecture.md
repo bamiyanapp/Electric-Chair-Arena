@@ -90,3 +90,10 @@ graph TD
    - Next.jsを静的エクスポート（`output: 'export'`）し、GitHub Pagesへデプロイする。
    - デプロイ時に環境変数 (`NEXT_PUBLIC_API_URL`等) でリモートのAPIエンドポイントを指定する。
    - `main`へのpushで`.github/workflows/cd.yml`が、バックエンドとフロントエンドの両方をデプロイする。
+
+## 6. データ保護・CORS・監視
+
+- DynamoDBの2テーブルは、ポイントインタイムリカバリと削除保護を有効にしている。スタック削除・置換でも残る設定（`DeletionPolicy: Retain`・`UpdateReplacePolicy: Retain`）にしている（issue #536）。
+- スタックを作り直す場合、残った同名テーブルがあると作成に失敗する。先に残ったテーブルを削除するか、CloudFormationへインポートしてからデプロイする。削除保護が有効なため、削除前に保護を無効化する。
+- APIのCORSは、本番のGitHub Pages（`https://bamiyanapp.github.io`）とローカル開発（`http://localhost:3000`）だけを許可する。許可一覧は`backend/serverless.yml`の`ALLOWED_ORIGINS`と各エンドポイントの`cors.origins`で管理する。
+- Lambdaのログ保持期間は30日である。API Gatewayの5xxは`ApiGateway5xxAlarm`で検知し、既存の`OpsAlertTopic`へ通知する。

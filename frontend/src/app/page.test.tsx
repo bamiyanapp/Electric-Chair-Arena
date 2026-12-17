@@ -73,7 +73,6 @@ describe('Home Component', () => {
       writable: true
     });
 
-    window.confirm = vi.fn().mockReturnValue(true);
 
     originalSetTimeout = global.setTimeout;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -509,8 +508,10 @@ describe('Home Component', () => {
       expect(screen.getAllByText(/AIが座る椅子を選んでいます/)[0]).toBeDefined();
     });
 
-    // ターン処理が一時停止している間にロビーへ戻る
+    // ターン処理が一時停止している間にロビーへ戻る（確認ダイアログで承諾する）
     fireEvent.click(screen.getByRole('button', { name: 'ロビーへ戻る' }));
+    const leaveDialog = await screen.findByRole('dialog', { name: 'ロビーへ戻りますか？' });
+    fireEvent.click(leaveDialog.querySelectorAll('button')[0]);
     await waitFor(() => {
       expect(screen.getAllByText('人間対AI')[0]).toBeDefined();
     });
@@ -1014,17 +1015,94 @@ describe('Home Component', () => {
     expect(screen.getAllByText('人間対AI')[0]).toBeDefined();
   });
 
-  it('covers error handling in fetch functions and local storage mock fallback', async () => {
+  it('shows the backend-unavailable notice and an empty state instead of a fabricated match when the API fails (issue #521)', async () => {
     global.fetch = vi.fn().mockRejectedValue(new Error('Network error'));
-    
-    // local storage is empty, so mock data will be used
-    render(<HomeContent />);
-    const btn = screen.getByRole('button', { name: /過去のスコアボード一覧/ });
-    fireEvent.click(btn);
 
+    render(<HomeContent />);
+    // ロビーにも未接続の案内が出る（モックの戦績を参考データと分かる形にする）
     await waitFor(() => {
-      expect(screen.queryByText('過去の対戦記録がありません。')).toBeNull();
-      expect(screen.getAllByText(/match-1718970000000/).length).toBeGreaterThan(0);
+      expect(screen.getByRole('status').textContent).toContain('サーバーに接続できないため、参考データを表示しています。');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /過去のスコアボード一覧/ }));
+    await waitFor(() => {
+      expect(screen.getByText('まだ試合がありません。')).toBeDefined();
+      expect(screen.getByRole('status')).toBeDefined();
+    });
+    // 架空の試合は表示されず、localStorageへも保存されない
+    expect(screen.queryByText(/match-1718970000000/)).toBeNull();
+    expect(window.localStorage.getItem('electric_chair_matches')).toBeNull();
+  });
+
+  it('excludes the legacy fabricated match stored in localStorage (issue #521)', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new Error('Network error'));
+    window.localStorage.setItem('electric_chair_matches', JSON.stringify([
+      {
+        matchId: 'match-1718970000000',
+        player1Id: 'ai-okano',
+        player2Id: 'ai-junior',
+        winnerId: 'ai-junior',
+        ratingDiff: 16,
+        createdAt: new Date().toISOString(),
+        logs: [],
+      },
+    ]));
+
+    render(<HomeContent />);
+    fireEvent.click(screen.getByRole('button', { name: /過去のスコアボード一覧/ }));
+    await waitFor(() => {
+      expect(screen.getByText('まだ試合がありません。')).toBeDefined();
+    });
+    expect(screen.queryByText(/match-1718970000000/)).toBeNull();
+  });
+
+  it('does not show the backend-unavailable notice when the API succeeds (issue #521)', async () => {
+    global.fetch = vi.fn((url: FetchUrl) => {
+      const urlStr = url.toString();
+      if (urlStr.includes('get-players')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            players: [
+              { playerId: 'ai-okano', name: '岡野陽一風AI', type: 'personality', rating: 1550, winCount: 42, matchCount: 80 },
+              { playerId: 'ai-koyabu', name: '小籔千豊風AI', type: 'personality', rating: 1600, winCount: 55, matchCount: 90 },
+            ],
+          }),
+        } as Response);
+      }
+      if (urlStr.includes('get-leaderboard')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            leaderboard: [
+              { playerId: 'ai-koyabu', name: '小籔千豊風AI', type: 'personality', rating: 1600, winCount: 55, matchCount: 90 },
+            ],
+          }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) } as Response);
+    });
+
+    render(<HomeContent />);
+    await waitFor(() => {
+      expect(screen.getAllByText('岡野陽一風AI').length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /^ランキング/ }));
+    await waitFor(() => {
+      expect(screen.getByText('リーダーボード')).toBeDefined();
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('shows the notice on the leaderboard when the API fails (issue #521)', async () => {
+    global.fetch = vi.fn().mockRejectedValue(new Error('Network error'));
+
+    render(<HomeContent />);
+    fireEvent.click(screen.getByRole('button', { name: /^ランキング/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain('参考データを表示しています');
     });
   });
 
@@ -1495,7 +1573,6 @@ describe('Home Component', () => {
   });
 
   it('keeps the player in the active match when leaving via "ロビーへ戻る" is cancelled', async () => {
-    window.confirm = vi.fn().mockReturnValue(false);
 
     render(<HomeContent />);
     fireEvent.click(screen.getByRole('button', { name: /人間対AI/ }));
@@ -1509,7 +1586,13 @@ describe('Home Component', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'ロビーへ戻る' }));
 
-    expect(window.confirm).toHaveBeenCalled();
+    // window.confirmではなくダイアログで確認する（issue #531）
+    const dialog = await screen.findByRole('dialog', { name: 'ロビーへ戻りますか？' });
+    expect(dialog).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'キャンセル' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
     expect(screen.getAllByText(/電流を仕掛ける椅子を選んでください/)[0]).toBeDefined();
   });
 
@@ -1632,15 +1715,31 @@ describe('Home Component', () => {
   it('opens and closes the rules modal from the lobby', async () => {
     render(<HomeContent />);
 
-    fireEvent.click(screen.getByRole('button', { name: '📖 ルール説明' }));
-    await waitFor(() => {
-      expect(screen.getByText('ルール説明')).toBeDefined();
-    });
+    const openButton = screen.getByRole('button', { name: '📖 ルール説明' });
+    openButton.focus();
+    fireEvent.click(openButton);
+    const dialog = await screen.findByRole('dialog', { name: 'ルール説明' });
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(screen.getByText(/先に10点を取ったプレイヤーの勝利です/)).toBeDefined();
+    // 開いた時にダイアログ内へフォーカスが移る（issue #531）
+    expect(dialog.contains(document.activeElement)).toBe(true);
 
     fireEvent.click(screen.getAllByRole('button', { name: '閉じる' })[0]);
     await waitFor(() => {
-      expect(screen.queryByText('ルール説明')).toBeNull();
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    // 閉じた後は開いたボタンへフォーカスが戻る
+    expect(document.activeElement).toBe(openButton);
+  });
+
+  it('closes the rules modal with the Escape key (issue #531)', async () => {
+    render(<HomeContent />);
+
+    fireEvent.click(screen.getByRole('button', { name: '📖 ルール説明' }));
+    const dialog = await screen.findByRole('dialog', { name: 'ルール説明' });
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
 
@@ -1865,5 +1964,69 @@ describe('Home Component', () => {
       expect(screen.getAllByText('対戦開始')[0]).toBeDefined();
     });
     expect(screen.queryByText('WINNER')).toBeNull();
+  });
+
+  it('resumes a PVP match found in session storage (issue #590 CI coverage)', async () => {
+    const savedMatch = {
+      matchId: 'match-pvp-1',
+      mode: 'pvp',
+      player1: { playerId: 'p1', name: 'プレイヤー1', type: 'human', rating: 1500, winCount: 0, matchCount: 0 },
+      player2: { playerId: 'p2', name: 'プレイヤー2', type: 'human', rating: 1500, winCount: 0, matchCount: 0 },
+      winner: '',
+      ratingDiff: 0,
+      scores: { p1: 0, p2: 2 },
+      shocks: { p1: 0, p2: 0 },
+      logs: [
+        { turn: 1, isHumanSetter: true, chosenChair: 2, isShocked: false, remainingChairs: [1, 3, 4, 5], scores: { p1: 0, p2: 2 }, shocks: { p1: 0, p2: 0 } }
+      ]
+    };
+    window.sessionStorage.setItem('electric_chair_active_match', JSON.stringify(savedMatch));
+    render(<HomeContent />);
+    await waitFor(() => {
+      expect(screen.getByText('前回の試合を再開しますか？')).toBeDefined();
+    });
+    fireEvent.click(screen.getByText('再開する'));
+    // Turn2はプレイヤー2が仕掛ける番として復帰する
+    await waitFor(() => {
+      expect(screen.getAllByText(/プレイヤー2が電流を仕掛ける番です/)[0]).toBeDefined();
+    });
+  });
+
+  it('clears an invalid or corrupted resumable match from session storage', async () => {
+    window.sessionStorage.setItem('electric_chair_active_match', JSON.stringify({ broken: true }));
+    const first = render(<HomeContent />);
+    await waitFor(() => {
+      expect(window.sessionStorage.getItem('electric_chair_active_match')).toBeNull();
+    });
+    expect(screen.queryByText('前回の試合を再開しますか？')).toBeNull();
+    first.unmount();
+
+    window.sessionStorage.setItem('electric_chair_active_match', '{not json');
+    render(<HomeContent />);
+    await waitFor(() => {
+      expect(screen.getAllByText('人間対AI')[0]).toBeDefined();
+    });
+    expect(screen.queryByText('前回の試合を再開しますか？')).toBeNull();
+  });
+
+  it('traps Tab focus inside the rules modal (issue #531)', async () => {
+    render(<HomeContent />);
+    fireEvent.click(screen.getByRole('button', { name: '📖 ルール説明' }));
+    const dialog = await screen.findByRole('dialog', { name: 'ルール説明' });
+    const buttons = Array.from(dialog.querySelectorAll('button'));
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+
+    last.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+
+    first.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+
+    // Tab以外のキーではフォーカスを動かさない
+    fireEvent.keyDown(dialog, { key: 'a' });
+    expect(document.activeElement).toBe(last);
   });
 });
