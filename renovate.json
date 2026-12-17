@@ -1,9 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
-  "git-submodules": {
-    "enabled": true
-  },
+  "description": "dev-standardsの共有プリセット（default.json。minimumReleaseAge・lockFileMaintenance・rebaseWhen・stylelintのグループ化・git-submodules・pinDigests）を継承する（issue #557）。プリセットはdev-standardsの既定ブランチの最新を読むため、dev-standards側の変更は即時に反映される。ここにはElectric-Chair-Arena固有の設定（serverlessの上限・self_refの検知と束ね）だけを書く",
+  "extends": ["github>bamiyanapp/dev-standards"],
   "packageRules": [
     {
       "matchPackageNames": ["serverless"],

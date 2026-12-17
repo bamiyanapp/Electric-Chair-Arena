@@ -1,11 +1,11 @@
 /* global self, caches, fetch, console, URL */
 
-const CACHE_NAME = 'electric-chair-arena-v2';
-const ASSETS = [
-  './',
-  './index.html',
-  './globals.css',
-];
+const CACHE_NAME = 'electric-chair-arena-v3';
+// issue #532: 静的エクスポートの出力にglobals.cssは存在せず（CSSは_next/配下の
+// ハッシュ付きファイルになる）、cache.addAllは1件でも失敗すると全体が失敗する
+// ため、プリキャッシュは実在が保証される'./'のみにする。その他のリソースは
+// 実行時キャッシュ（ネットワーク優先、成功時に保存）で賄う。
+const ASSETS = ['./'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

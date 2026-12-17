@@ -4,6 +4,8 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import { GAME_RULES } from '@/constants/rules';
 import formatBuildTime from '@/lib/formatBuildTime.js';
+import { fetchWithTimeout, SAVE_MATCH_TIMEOUT_MS } from '@/lib/fetchWithTimeout';
+import { prependMatch } from '@/lib/matchHistory';
 
 const DEFAULT_API_URL = 'http://localhost:3000/dev';
 let hasWarnedMissingApiUrl = false;
@@ -1362,7 +1364,7 @@ export function HomeContent() {
     const requestId = (commentaryRequestIdRef.current += 1);
     try {
       const apiUrl = getApiUrl();
-      const res = await fetch(`${apiUrl}/generate-commentary`, {
+      const res = await fetchWithTimeout(`${apiUrl}/generate-commentary`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ gameState: state, action })
@@ -1408,7 +1410,7 @@ export function HomeContent() {
       // 現状はバックエンドと結合していないためモックのままにするか、直接実装する
       const apiUrl = getApiUrl();
 
-      const res = await fetch(`${apiUrl}/ai-move`, {
+      const res = await fetchWithTimeout(`${apiUrl}/ai-move`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1436,7 +1438,7 @@ export function HomeContent() {
   const fetchMatches = async () => {
     try {
       const apiUrl = getApiUrl();
-      const res = await fetch(`${apiUrl}/get-matches`);
+      const res = await fetchWithTimeout(`${apiUrl}/get-matches`);
       if (res.ok) {
         const data = await res.json();
         setMatchesList(data.matches || []);
@@ -1507,25 +1509,31 @@ export function HomeContent() {
       mode: matchData.mode,
     };
 
-    // 常にLocalStorageにも保存する
+    // 常にLocalStorageにも保存する（最新100件まで。issue #535）
     try {
       const localMatches = localStorage.getItem('electric_chair_matches');
       const parsedMatches = localMatches ? parseStoredMatches(localMatches) : [];
-      parsedMatches.unshift(matchRecord);
-      localStorage.setItem('electric_chair_matches', JSON.stringify(parsedMatches));
+      localStorage.setItem(
+        'electric_chair_matches',
+        JSON.stringify(prependMatch(parsedMatches, matchRecord))
+      );
     } catch (e) {
       console.warn('Failed to save match to local storage', e);
     }
 
     try {
       const apiUrl = getApiUrl();
-      const res = await fetch(`${apiUrl}/save-match`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
+      const res = await fetchWithTimeout(
+        `${apiUrl}/save-match`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(matchRecord),
         },
-        body: JSON.stringify(matchRecord)
-      });
+        SAVE_MATCH_TIMEOUT_MS
+      );
       if (!res.ok) {
         console.warn(`Failed to save match result to API: ${res.status}`);
         return;
@@ -1600,7 +1608,7 @@ export function HomeContent() {
   const fetchPlayers = async () => {
     try {
       const apiUrl = getApiUrl();
-      const res = await fetch(`${apiUrl}/get-players`);
+      const res = await fetchWithTimeout(`${apiUrl}/get-players`);
       if (res.ok) {
         const data = await res.json();
         const fetchedPlayers: Player[] = data.players || [];
@@ -1618,7 +1626,7 @@ export function HomeContent() {
   const fetchLeaderboard = async () => {
     try {
       const apiUrl = getApiUrl();
-      const res = await fetch(`${apiUrl}/get-leaderboard`);
+      const res = await fetchWithTimeout(`${apiUrl}/get-leaderboard`);
       if (res.ok) {
         const data = await res.json();
         const fetchedLeaderboard: Player[] = data.leaderboard || [];
