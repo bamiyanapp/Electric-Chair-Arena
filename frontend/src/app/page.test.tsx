@@ -1965,4 +1965,68 @@ describe('Home Component', () => {
     });
     expect(screen.queryByText('WINNER')).toBeNull();
   });
+
+  it('resumes a PVP match found in session storage (issue #590 CI coverage)', async () => {
+    const savedMatch = {
+      matchId: 'match-pvp-1',
+      mode: 'pvp',
+      player1: { playerId: 'p1', name: 'プレイヤー1', type: 'human', rating: 1500, winCount: 0, matchCount: 0 },
+      player2: { playerId: 'p2', name: 'プレイヤー2', type: 'human', rating: 1500, winCount: 0, matchCount: 0 },
+      winner: '',
+      ratingDiff: 0,
+      scores: { p1: 0, p2: 2 },
+      shocks: { p1: 0, p2: 0 },
+      logs: [
+        { turn: 1, isHumanSetter: true, chosenChair: 2, isShocked: false, remainingChairs: [1, 3, 4, 5], scores: { p1: 0, p2: 2 }, shocks: { p1: 0, p2: 0 } }
+      ]
+    };
+    window.sessionStorage.setItem('electric_chair_active_match', JSON.stringify(savedMatch));
+    render(<HomeContent />);
+    await waitFor(() => {
+      expect(screen.getByText('前回の試合を再開しますか？')).toBeDefined();
+    });
+    fireEvent.click(screen.getByText('再開する'));
+    // Turn2はプレイヤー2が仕掛ける番として復帰する
+    await waitFor(() => {
+      expect(screen.getAllByText(/プレイヤー2が電流を仕掛ける番です/)[0]).toBeDefined();
+    });
+  });
+
+  it('clears an invalid or corrupted resumable match from session storage', async () => {
+    window.sessionStorage.setItem('electric_chair_active_match', JSON.stringify({ broken: true }));
+    const first = render(<HomeContent />);
+    await waitFor(() => {
+      expect(window.sessionStorage.getItem('electric_chair_active_match')).toBeNull();
+    });
+    expect(screen.queryByText('前回の試合を再開しますか？')).toBeNull();
+    first.unmount();
+
+    window.sessionStorage.setItem('electric_chair_active_match', '{not json');
+    render(<HomeContent />);
+    await waitFor(() => {
+      expect(screen.getAllByText('人間対AI')[0]).toBeDefined();
+    });
+    expect(screen.queryByText('前回の試合を再開しますか？')).toBeNull();
+  });
+
+  it('traps Tab focus inside the rules modal (issue #531)', async () => {
+    render(<HomeContent />);
+    fireEvent.click(screen.getByRole('button', { name: '📖 ルール説明' }));
+    const dialog = await screen.findByRole('dialog', { name: 'ルール説明' });
+    const buttons = Array.from(dialog.querySelectorAll('button'));
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+
+    last.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+
+    first.focus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+
+    // Tab以外のキーではフォーカスを動かさない
+    fireEvent.keyDown(dialog, { key: 'a' });
+    expect(document.activeElement).toBe(last);
+  });
 });

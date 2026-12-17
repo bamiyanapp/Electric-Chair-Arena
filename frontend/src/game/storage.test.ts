@@ -55,5 +55,8 @@ describe('storage validation (issue #527)', () => {
       logs: [],
     })).toBe(true);
     expect(isValidMatchResult({ matchId: 'match-1', mode: 'invalid' })).toBe(false);
+    expect(isValidGameLog(null)).toBe(false);
+    expect(isValidPlayer(null)).toBe(false);
+    expect(isValidMatchResult(null)).toBe(false);
   });
 });

@@ -44,4 +44,27 @@ describe('ServiceWorkerUpdateNotifier (issue #589)', () => {
     act(() => listeners.controllerchange());
     expect(screen.queryByRole('status')).toBeNull();
   });
+
+  it('does nothing when service workers are unsupported', () => {
+    render(<ServiceWorkerUpdateNotifier />);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('reloads on demand and removes the listener on unmount', () => {
+    const listeners = mockServiceWorker({ scriptURL: 'https://example.com/sw.js' });
+    const reload = vi.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...window.location, reload },
+    });
+    const { unmount } = render(<ServiceWorkerUpdateNotifier />);
+    act(() => listeners.controllerchange());
+    fireEvent.click(screen.getByRole('button', { name: '再読み込み' }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    unmount();
+    expect(navigator.serviceWorker.removeEventListener).toHaveBeenCalledWith(
+      'controllerchange',
+      expect.any(Function),
+    );
+  });
 });
