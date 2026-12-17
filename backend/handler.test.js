@@ -220,6 +220,62 @@ describe('Backend Handler Specification Tests', () => {
     expect(body.matches).toBeInstanceOf(Array);
   });
 
+  it('getMatchesはScanの全ページを読んで最新50件を返す（issue #525）', async () => {
+    const makeMatch = (n) => ({
+      matchId: `match-${n}`,
+      createdAt: new Date(Date.UTC(2026, 0, 1) + n * 60 * 1000).toISOString(),
+    });
+    // 60件を3ページに分け、ページ内・ページ間の順序もばらばらにする
+    const all = Array.from({ length: 60 }, (_, i) => makeMatch(i)).reverse();
+    const pages = [all.slice(0, 20), all.slice(20, 40), all.slice(40)];
+    const scanInputs = [];
+    dynamoSendMock.mockImplementation((command) => {
+      if (command.constructor.name !== 'ScanCommand') {
+        return Promise.resolve(defaultDynamoSend(command));
+      }
+      scanInputs.push(command.input);
+      const pageIndex = scanInputs.length - 1;
+      return Promise.resolve({
+        Items: pages[pageIndex],
+        ...(pageIndex < pages.length - 1
+          ? { LastEvaluatedKey: { matchId: `cursor-${pageIndex}` } }
+          : {}),
+      });
+    });
+
+    const response = await getMatches({});
+    const body = JSON.parse(response.body);
+
+    expect(scanInputs).toHaveLength(3);
+    expect(scanInputs[1].ExclusiveStartKey).toEqual({ matchId: 'cursor-0' });
+    expect(scanInputs[2].ExclusiveStartKey).toEqual({ matchId: 'cursor-1' });
+    expect(body.matches).toHaveLength(50);
+    expect(body.matches[0].matchId).toBe('match-59');
+    expect(body.matches[49].matchId).toBe('match-10');
+  });
+
+  it('getMatchesはScanが上限ページ数を超えたら打ち切ってログへ残す（issue #525）', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let scanCount = 0;
+    dynamoSendMock.mockImplementation((command) => {
+      if (command.constructor.name !== 'ScanCommand') {
+        return Promise.resolve(defaultDynamoSend(command));
+      }
+      scanCount += 1;
+      return Promise.resolve({
+        Items: [{ matchId: `match-${scanCount}`, createdAt: '2026-01-01T00:00:00Z' }],
+        LastEvaluatedKey: { matchId: `cursor-${scanCount}` },
+      });
+    });
+
+    const response = await getMatches({});
+
+    expect(response.statusCode).toBe(200);
+    expect(scanCount).toBe(10);
+    expect(errorSpy).toHaveBeenCalledWith('[OpsError]', expect.stringContaining('loadMatches'));
+    errorSpy.mockRestore();
+  });
+
   it('should fail getMatchResult if matchId is missing or invalid', async () => {
     const responseNoId = await getMatchResult({});
     expect(responseNoId.statusCode).toBe(400);
