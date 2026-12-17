@@ -134,17 +134,48 @@ async function getPlayerById(playerId) {
   return fallback ? { ...fallback } : null;
 }
 
-// DynamoDBから試合履歴一覧を取得する（作成日時の降順）。未登録/取得失敗時は初期データにフォールバックする。
+// get-matchesの応答上限と、Scanの繰り返し上限（issue #525）。
+// Scanは1回あたり最大1MBまでしか返さないため、LastEvaluatedKeyが
+// 無くなるまで読み続けないと試合が黙って欠落する。読み取りが際限なく
+// 伸びないようページ数にも上限を設け、超えたらログへ残す。
+const MAX_MATCHES_RETURNED = 50;
+const MAX_MATCH_SCAN_PAGES = 10;
+
+// DynamoDBから試合履歴一覧を取得する（作成日時の降順、最新50件まで）。
+// 未登録/取得失敗時は初期データにフォールバックする。
 async function loadMatches() {
   try {
-    const result = await docClient.send(new ScanCommand({ TableName: MATCHES_TABLE }));
-    if (result.Items && result.Items.length > 0) {
-      return [...result.Items].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const items = [];
+    let exclusiveStartKey;
+    for (let page = 0; page < MAX_MATCH_SCAN_PAGES; page++) {
+      const result = await docClient.send(new ScanCommand({
+        TableName: MATCHES_TABLE,
+        ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+      }));
+      items.push(...(result.Items || []));
+      exclusiveStartKey = result.LastEvaluatedKey;
+      if (!exclusiveStartKey) {
+        break;
+      }
+      if (page === MAX_MATCH_SCAN_PAGES - 1) {
+        console.error('[OpsError]', JSON.stringify({
+          operation: 'loadMatches',
+          message: `Scan exceeded ${MAX_MATCH_SCAN_PAGES} pages; returning the newest ${MAX_MATCHES_RETURNED} of the scanned matches`,
+        }));
+      }
+    }
+    if (items.length > 0) {
+      return items
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+        .slice(0, MAX_MATCHES_RETURNED);
     }
   } catch (error) {
     console.error('Failed to load matches from DynamoDB:', error);
   }
-  return [...initialMatches].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).map(m => ({ ...m }));
+  return [...initialMatches]
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .slice(0, MAX_MATCHES_RETURNED)
+    .map(m => ({ ...m }));
 }
 
 // DynamoDBから単一の試合結果を取得する。未登録/取得失敗時は初期データにフォールバックする。

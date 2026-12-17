@@ -24,6 +24,17 @@ provider:
             - !GetAtt MatchesTable.Arn
             - !GetAtt PlayersTable.Arn
 
+# 実行に不要なファイルをLambdaのzipへ含めない（issue #533）。
+# seedData.jsはhandler.jsのフォールバックで使うため除外しない。
+package:
+  patterns:
+    - '!**/*.test.js'
+    - '!coverage/**'
+    - '!benchmark.js'
+    - '!seed.js'
+    - '!eslint.config.mjs'
+    - '!vitest.config.js'
+
 functions:
   getPlayers:
     handler: handler.getPlayers
