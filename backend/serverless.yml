@@ -310,3 +310,120 @@ resources:
         TreatMissingData: notBreaching
         AlarmActions:
           - !Ref OpsAlertTopic
+
+    # DynamoDB障害の握りつぶし検知（issue #522）。handler.jsが'[OpsError]'を
+    # ログへ出す箇所をMetricFilterで数え、下記AlarmからOpsAlertTopicへ通知する。
+    # Lambdaとしては正常終了するため、ErrorsメトリクスのAlarmでは検知できない。
+    GetPlayersOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: GetPlayersLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-getPlayers
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    StartMatchOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: StartMatchLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-startMatch
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    GetMatchesOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: GetMatchesLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-getMatches
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    GetMatchResultOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: GetMatchResultLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-getMatchResult
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    GetLeaderboardOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: GetLeaderboardLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-getLeaderboard
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    GetAiMoveOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: GetAiMoveLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-getAiMove
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    SaveMatchOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: SaveMatchLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-saveMatch
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    GenerateCommentaryOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: GenerateCommentaryLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-generateCommentary
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    ReportClientErrorOpsErrorMetricFilter:
+      Type: AWS::Logs::MetricFilter
+      DependsOn: ReportClientErrorLogGroup
+      Properties:
+        FilterPattern: '"[OpsError]"'
+        LogGroupName: /aws/lambda/${self:service}-${sls:stage}-reportClientError
+        MetricTransformations:
+          - MetricNamespace: ElectricChairArena
+            MetricName: OpsErrorCount
+            MetricValue: "1"
+
+    OpsErrorAlarm:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-ops-error
+        Namespace: ElectricChairArena
+        MetricName: OpsErrorCount
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 0
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        AlarmActions:
+          - !Ref OpsAlertTopic

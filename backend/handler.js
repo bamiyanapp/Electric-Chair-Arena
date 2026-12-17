@@ -35,6 +35,13 @@ function computeEloDiff(playerRating, opponentRating, result) {
 
 // エラー発生時の共通レスポンスを組み立てる。内部のエラーメッセージ/スタックは
 // クライアントに返さず、相関用のrequestIdとともにサーバー側ログにのみ出力する。
+// DynamoDB障害を握りつぶしてフォールバックする箇所の検知用ログ（issue #522）。
+// Lambdaとしては正常終了するためErrorsメトリクスでは検知できない。
+// serverless.ymlのMetricFilterが'[OpsError]'を数え、Alarmから通知する。
+function logOpsError(operation, error) {
+  console.error('[OpsError]', JSON.stringify({ operation, message: error.message }));
+}
+
 function errorResponse(statusCode, clientMessage, logContext, error) {
   const requestId = `${logContext}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   console.error('[%s] %s failed:', requestId, logContext, error);
@@ -57,7 +64,7 @@ async function recordMatchToDynamo(match) {
       ConditionExpression: 'attribute_not_exists(matchId)',
     }));
   } catch (error) {
-    console.error('Failed to record match to DynamoDB:', error);
+    logOpsError('recordMatchToDynamo', error);
   }
 }
 
@@ -100,7 +107,7 @@ async function applyPlayerRatingUpdate(player, ratingDiff, isWin) {
   try {
     await docClient.send(new UpdateCommand(buildPlayerRatingUpdateInput(player, ratingDiff, isWin)));
   } catch (error) {
-    console.error('Failed to update player %s rating in DynamoDB:', player.playerId, error);
+    logOpsError('applyPlayerRatingUpdate', error);
   }
 }
 
@@ -109,15 +116,18 @@ async function loadPlayers() {
   try {
     const result = await docClient.send(new ScanCommand({ TableName: PLAYERS_TABLE }));
     if (result.Items && result.Items.length > 0) {
-      return result.Items;
+      return { players: result.Items, degraded: false };
     }
   } catch (error) {
-    console.error('Failed to load players from DynamoDB:', error);
+    logOpsError('loadPlayers', error);
+    // initialPlayersの要素を直接返すと、呼び出し元がプレイヤーオブジェクトを
+    // 直接ミューテートする(レーティング更新など)際にシードデータの共有シングルトンを
+    // 汚染し、無関係な別リクエストの結果に混入してしまう。必ずコピーを返す。
+    return { players: initialPlayers.map(p => ({ ...p })), degraded: true };
   }
-  // initialPlayersの要素を直接返すと、呼び出し元がプレイヤーオブジェクトを
-  // 直接ミューテートする(レーティング更新など)際にシードデータの共有シングルトンを
-  // 汚染し、無関係な別リクエストの結果に混入してしまう。必ずコピーを返す。
-  return initialPlayers.map(p => ({ ...p }));
+  // テーブルが空（未登録）の場合は初期データを返すが、障害ではないため
+  // degradedにはしない。
+  return { players: initialPlayers.map(p => ({ ...p })), degraded: false };
 }
 
 // DynamoDBから単一プレイヤーを取得する。未登録/取得失敗時は初期データにフォールバックする。
@@ -128,7 +138,7 @@ async function getPlayerById(playerId) {
       return result.Item;
     }
   } catch (error) {
-    console.error('Failed to get player %s from DynamoDB:', playerId, error);
+    logOpsError('getPlayerById', error);
   }
   const fallback = initialPlayers.find(p => p.playerId === playerId);
   return fallback ? { ...fallback } : null;
@@ -158,20 +168,29 @@ async function loadMatches() {
         break;
       }
       if (page === MAX_MATCH_SCAN_PAGES - 1) {
-        console.error('[OpsError]', JSON.stringify({
-          operation: 'loadMatches',
-          message: `Scan exceeded ${MAX_MATCH_SCAN_PAGES} pages; returning the newest ${MAX_MATCHES_RETURNED} of the scanned matches`,
-        }));
+        logOpsError('loadMatches', new Error(
+          `Scan exceeded ${MAX_MATCH_SCAN_PAGES} pages; returning the newest ${MAX_MATCHES_RETURNED} of the scanned matches`
+        ));
       }
     }
     if (items.length > 0) {
-      return items
-        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-        .slice(0, MAX_MATCHES_RETURNED);
+      return {
+        matches: items
+          .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+          .slice(0, MAX_MATCHES_RETURNED),
+        degraded: false,
+      };
     }
   } catch (error) {
-    console.error('Failed to load matches from DynamoDB:', error);
+    logOpsError('loadMatches', error);
+    return { matches: seedMatches(), degraded: true };
   }
+  // テーブルが空（未登録）の場合は初期データを返すが、障害ではないため
+  // degradedにはしない。
+  return { matches: seedMatches(), degraded: false };
+}
+
+function seedMatches() {
   return [...initialMatches]
     .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
     .slice(0, MAX_MATCHES_RETURNED)
@@ -186,14 +205,14 @@ async function getMatchById(matchId) {
       return result.Item;
     }
   } catch (error) {
-    console.error('Failed to get match %s from DynamoDB:', matchId, error);
+    logOpsError('getMatchById', error);
   }
   const fallback = initialMatches.find(m => m.matchId === matchId);
   return fallback ? { ...fallback } : null;
 }
 
 module.exports.getPlayers = async () => {
-  const players = await loadPlayers();
+  const { players, degraded } = await loadPlayers();
   return {
     statusCode: 200,
     headers: {
@@ -201,12 +220,14 @@ module.exports.getPlayers = async () => {
     },
     body: JSON.stringify({
       players,
+      // DynamoDB障害で初期データへフォールバックしている間だけ付ける（issue #522）
+      ...(degraded ? { degraded: true } : {}),
     }),
   };
 };
 
 module.exports.getLeaderboard = async () => {
-  const players = await loadPlayers();
+  const { players, degraded } = await loadPlayers();
   const sortedPlayers = [...players].sort((a, b) => b.rating - a.rating);
   return {
     statusCode: 200,
@@ -215,6 +236,7 @@ module.exports.getLeaderboard = async () => {
     },
     body: JSON.stringify({
       leaderboard: sortedPlayers,
+      ...(degraded ? { degraded: true } : {}),
     }),
   };
 };
@@ -312,7 +334,7 @@ module.exports.getAiMove = async (event) => {
 };
 
 module.exports.getMatches = async () => {
-  const matches = await loadMatches();
+  const { matches, degraded } = await loadMatches();
   return {
     statusCode: 200,
     headers: {
@@ -320,6 +342,7 @@ module.exports.getMatches = async () => {
     },
     body: JSON.stringify({
       matches,
+      ...(degraded ? { degraded: true } : {}),
     }),
   };
 };

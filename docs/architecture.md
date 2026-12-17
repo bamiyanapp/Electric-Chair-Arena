@@ -6,10 +6,10 @@
 ## 2. 技術スタック
 - **Frontend**: Next.js (React), TypeScript, Tailwind CSS
 - **Backend**: AWS Lambda, API Gateway
-- **Database**: 読み取りはLambda プロセス内のインメモリ配列（`backend/handler.js` の `playersDb` / `matchesDb`）を使用。試合終了時（`startMatch` / `saveMatch`）のスコアボードはDynamoDB（`MatchesTable`）へも書き込む（書き込み失敗時もレスポンスはブロックしないベストエフォート方式）。
+- **Database**: DynamoDB（`PlayersTable`・`MatchesTable`、`backend/serverless.yml`で定義）。読み取りは`ScanCommand`・`GetCommand`で行い、試合結果とレーティング更新を書き込む。テーブルが空の場合と、取得に失敗した場合は、`backend/seedData.js`の初期データへフォールバックする。取得失敗時は`[OpsError]`ログと応答の`degraded: true`で分かるようにする（issue #522）。
 - **Infrastructure**: OSLS (Serverless Framework v3互換)
 - **AI Integration**: Gemini API は対戦の実況テキスト生成（`generateCommentary`）にのみ使用。AI自体の行動決定はLLMを使わない。`backend/handler.js` 内のヒューリスティックロジック（個性付きAI3種・ランダムAI・期待値計算AI）と `backend/nash.js` のナッシュ均衡AIで行う。OpenAI APIは使用していない。
-- **運用監視**: 各APIのLambdaでエラーが発生すると、CloudWatch Alarm（Errorsメトリクス）が発火する。SNS Topic経由で`opsAlert` Lambda（`backend/opsAlertLambda.js`）を起動し、運用監視専用LINE Bot（全プロダクト共通）へ通知する。詳細は`dev-standards/docs/ops-monitoring-pattern.md`を参照する。
+- **運用監視**: 各APIのLambdaでエラーが発生すると、CloudWatch Alarm（Errorsメトリクス）が発火する。DynamoDB障害を握りつぶしてフォールバックした場合も、`[OpsError]`ログを数えるMetricFilterとAlarmで検知する（issue #522）。いずれもSNS Topic経由で`opsAlert` Lambda（`backend/opsAlertLambda.js`）を起動し、運用監視専用LINE Bot（全プロダクト共通）へ通知する。詳細は`dev-standards/docs/ops-monitoring-pattern.md`を参照する。
 
 ## 3. コンポーネント構成
 
@@ -44,22 +44,26 @@
 
 学習パラメータ（重みテーブル）の更新機構は実装されていない。AIの「成長」は対戦結果に応じたELOレーティングの加減算のみ。
 
-### 3.3 データベース（インメモリ）
+### 3.3 データベース（DynamoDB）
 - **Players (AI Models)**:
   - AIモデルID、モデル名、タイプ（`personality` / `random` / `rule_based` / `nash`）、ELOレーティング、勝利数、対戦数。
 - **Matches**:
   - 対戦ID、プレイヤー（人間 or AI）情報、最終スコア、感電回数、勝者、レーティング差分、詳細なターンログ、作成日時。
 
-いずれもLambdaプロセスのメモリ上の配列であり、永続化・複数インスタンス間の共有は行われない（コールドスタートやデプロイで初期データにリセットされる）。
+いずれもDynamoDBテーブル（`PlayersTable`・`MatchesTable`）へ永続化され、複数インスタンス間で共有される。初期データは`backend/seedData.js`に定義し、`backend/seed.js`で投入する。読み取り時にテーブルが空、または取得に失敗した場合は、初期データへフォールバックする。
 
 ## 4. インフラ構成図 (イメージ)
 ```mermaid
 graph TD
-    User[Human User Browser] --> Frontend[Next.js / Vercel]
+    User[Human User Browser] --> Frontend[Next.js 静的エクスポート / GitHub Pages]
     Frontend --> APIGateway[Amazon API Gateway]
     APIGateway --> Lambda[AWS Lambda]
-    Lambda --> Memory[(In-memory arrays)]
+    Lambda --> DynamoDB[(DynamoDB PlayersTable / MatchesTable)]
     Lambda --> LLM[Gemini API（実況生成のみ）]
+    Lambda --> Alarm[CloudWatch Alarm / MetricFilter]
+    Alarm --> SNS[SNS OpsAlertTopic]
+    SNS --> OpsAlert[opsAlert Lambda]
+    OpsAlert --> LINE[LINE Bot]
 ```
 
 ![インフラ構成図 (rendered)](https://raw.githubusercontent.com/bamiyanapp/Electric-Chair-Arena/docs-diagrams/latest/architecture.png)
@@ -83,5 +87,6 @@ graph TD
 1. **バックエンド**:
    - OSLS (`sls deploy`) により AWS リソース（Lambda, API Gateway, DynamoDB）を構築し、APIエンドポイントを発行する。
 2. **フロントエンド**:
-   - Vercel, GitHub Pages 等のホスティング環境へデプロイする。
+   - Next.jsを静的エクスポート（`output: 'export'`）し、GitHub Pagesへデプロイする。
    - デプロイ時に環境変数 (`NEXT_PUBLIC_API_URL`等) でリモートのAPIエンドポイントを指定する。
+   - `main`へのpushで`.github/workflows/cd.yml`が、バックエンドとフロントエンドの両方をデプロイする。
