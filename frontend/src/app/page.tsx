@@ -4,9 +4,18 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import { GAME_RULES } from '@/constants/rules';
 import formatBuildTime from '@/lib/formatBuildTime.js';
-import { fetchWithTimeout, SAVE_MATCH_TIMEOUT_MS } from '@/lib/fetchWithTimeout';
+import {
+  fetchAiMove,
+  fetchCommentaryText,
+  fetchLeaderboardData,
+  fetchMatchesData,
+  fetchPlayersData,
+  saveMatchRecord,
+  type CommentaryAction,
+  type CommentaryGameState,
+} from '@/lib/api';
 import { prependMatch } from '@/lib/matchHistory';
-import type { Player, GameLog, OpponentHistory, MatchResult, MatchRecord } from '@/game/types';
+import type { Player, GameLog, MatchResult, MatchRecord } from '@/game/types';
 import { applyTurn, buildOpponentHistory, getCurrentRemainingChairs, resolveWinner } from '@/game/engine';
 import {
   ACTIVE_MATCH_STORAGE_KEY,
@@ -15,9 +24,6 @@ import {
   isValidMatchResult,
   parseStoredMatches,
 } from '@/game/storage';
-
-const DEFAULT_API_URL = 'http://localhost:3000/dev';
-let hasWarnedMissingApiUrl = false;
 
 // バックエンド未接続時、選択したAIとは無関係な完全ランダムへフォールバックしたことを
 // プレイヤーに明示するためのバナー文言。
@@ -50,18 +56,6 @@ const AI_DESCRIPTIONS: Record<string, string> = {
   'ai-rule-based': '期待値計算に基づき合理的にプレイするAI。',
   'ai-nash': 'ナッシュ均衡に基づく理論上の最適プレイを行うAI。',
 };
-
-// NEXT_PUBLIC_API_URLが未設定の場合、開発用のlocalhostへ静かにフォールバック
-// すると本番ビルドでAPI呼び出しが全て失敗する事故に気づきにくいため、
-// 未設定時は一度だけ警告を出す。
-function getApiUrl(): string {
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL;
-  if (!apiUrl && !hasWarnedMissingApiUrl) {
-    hasWarnedMissingApiUrl = true;
-    console.warn(`NEXT_PUBLIC_API_URL is not set. Falling back to ${DEFAULT_API_URL}, which will not work in production.`);
-  }
-  return apiUrl || DEFAULT_API_URL;
-}
 
 // 対戦結果画面（人間対AI）の勝者表示名を解決する。
 function getResultWinnerLabel(winner: string, players: Player[]): string | undefined {
@@ -1300,43 +1294,17 @@ export function HomeContent() {
     }
   };
 
-  type GameStateInfo = {
-    scores: { p1: number; p2: number };
-    shocks: { p1: number; p2: number };
-    remainingChairs: number[];
-    winner: string;
-  };
-
-  type ActionInfo = {
-    isHumanSetter: boolean;
-    chosenChair: number;
-    isShocked: boolean;
-  };
-
   // fetchCommentaryの呼び出しごとに発行するトークン。応答が返ってきた時点で
   // 最新の呼び出しでなければ(=次のターンが既に始まっていれば)、古い応答で
   // commentaryを上書きしない。
   const commentaryRequestIdRef = React.useRef(0);
 
-  const fetchCommentary = async (state: GameStateInfo, action: ActionInfo) => {
+  const fetchCommentary = async (state: CommentaryGameState, action: CommentaryAction) => {
     const requestId = (commentaryRequestIdRef.current += 1);
     try {
-      const apiUrl = getApiUrl();
-      const res = await fetchWithTimeout(`${apiUrl}/generate-commentary`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ gameState: state, action })
-      });
-      if (!res.ok) {
-        throw new Error(`commentary fetch failed: ${res.status}`);
-      }
-      const data = await res.json();
+      const commentary = await fetchCommentaryText(state, action);
       if (requestId !== commentaryRequestIdRef.current) return;
-      if (data.commentary) {
-        setCommentary(data.commentary);
-      } else {
-        setCommentary('');
-      }
+      setCommentary(commentary);
     } catch (e) {
       console.warn('Failed to fetch commentary', e);
       // AI手番の取得失敗時と同様、劣化モードであることをエラー文言で主張し続けるのではなく
@@ -1347,60 +1315,12 @@ export function HomeContent() {
     }
   };
 
-  // バックエンドに到達できない場合は無戦略の完全ランダムにフォールバックする。
-  // 選択したAIとは無関係な相手と対戦していることを呼び出し元がUIに示せるよう、
-  // isFallbackで区別できるようにする。
-  // matchState(スコア・感電回数)はAI自身(player2)から見た視点で渡す。
-  // バックエンド側は未指定でも動作するため、呼び出し元がmatchResultを
-  // 持たない場合(通常は無い)は省略してもよい。
-  // opponentHistory(issue #167)は対戦相手(人間)の観測済み行動履歴で、
-  // buildOpponentHistoryで構築する。バックエンド側はai-nash以外は無視し、
-  // 未指定でも動作するため省略可能。
-  const getAiMoveMock = async (
-    aiPlayerId: string,
-    role: string,
-    remainingChairs: number[],
-    matchState?: { selfScore: number; opponentScore: number; selfShocks: number; opponentShocks: number },
-    opponentHistory?: OpponentHistory
-  ) => {
-    try {
-      // APIエンドポイントのURL。開発環境と本番環境で切り替える必要があるかも
-      // 現状はバックエンドと結合していないためモックのままにするか、直接実装する
-      const apiUrl = getApiUrl();
-
-      const res = await fetchWithTimeout(`${apiUrl}/ai-move`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ aiPlayerId, role, remainingChairs, ...matchState, ...(opponentHistory ? { opponentHistory } : {}) })
-      });
-      if (res.ok) {
-        return { ...(await res.json()), isFallback: false };
-      }
-    } catch (e) {
-      console.warn('API call failed, fallback to mock', e);
-    }
-
-    // APIが呼べない場合はモック実装。ゲームの椅子選択用でセキュリティ非依存のため
-    // Math.random()を使用する
-    return {
-      // eslint-disable-next-line sonarjs/pseudo-random
-      setChairs: [remainingChairs[Math.floor(Math.random() * remainingChairs.length)]],
-      // eslint-disable-next-line sonarjs/pseudo-random
-      chosenChair: remainingChairs[Math.floor(Math.random() * remainingChairs.length)],
-      isFallback: true
-    };
-  };
-
   const fetchMatches = async () => {
     try {
-      const apiUrl = getApiUrl();
-      const res = await fetchWithTimeout(`${apiUrl}/get-matches`);
-      if (res.ok) {
-        const data = await res.json();
-        setMatchesList((data.matches || []).filter((m: MatchRecord) => m.matchId !== LEGACY_MOCK_MATCH_ID));
-        setIsBackendUnavailable(data.degraded === true);
+      const data = await fetchMatchesData();
+      if (data) {
+        setMatchesList(data.matches.filter((m: MatchRecord) => m.matchId !== LEGACY_MOCK_MATCH_ID));
+        setIsBackendUnavailable(data.degraded);
         return;
       }
     } catch (e) {
@@ -1446,33 +1366,10 @@ export function HomeContent() {
       console.warn('Failed to save match to local storage', e);
     }
 
-    try {
-      const apiUrl = getApiUrl();
-      const res = await fetchWithTimeout(
-        `${apiUrl}/save-match`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(matchRecord),
-        },
-        SAVE_MATCH_TIMEOUT_MS
-      );
-      if (!res.ok) {
-        console.warn(`Failed to save match result to API: ${res.status}`);
-        return;
-      }
-      // 対AI戦の場合、確定したAI側のレーティング変動を結果画面に反映する
-      if (matchData.mode === 'human') {
-        const data = await res.json();
-        const aiRatingDiff = data?.match?.aiRatingDiff;
-        if (typeof aiRatingDiff === 'number') {
-          setAiRatingChange({ before: matchData.player2.rating, diff: aiRatingDiff });
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to save match result to API', e);
+    const saved = await saveMatchRecord(matchRecord, matchData.mode === 'human');
+    // 対AI戦の場合、確定したAI側のレーティング変動を結果画面に反映する
+    if (saved && typeof saved.aiRatingDiff === 'number') {
+      setAiRatingChange({ before: matchData.player2.rating, diff: saved.aiRatingDiff });
     }
   };
 
@@ -1532,15 +1429,10 @@ export function HomeContent() {
 
   const fetchPlayers = async () => {
     try {
-      const apiUrl = getApiUrl();
-      const res = await fetchWithTimeout(`${apiUrl}/get-players`);
-      if (res.ok) {
-        const data = await res.json();
-        const fetchedPlayers: Player[] = data.players || [];
-        if (fetchedPlayers.length > 0) {
-          setIsBackendUnavailable(data.degraded === true);
-          return applyFetchedPlayers(fetchedPlayers);
-        }
+      const data = await fetchPlayersData();
+      if (data && data.players.length > 0) {
+        setIsBackendUnavailable(data.degraded);
+        return applyFetchedPlayers(data.players);
       }
     } catch (e) {
       console.warn('Failed to fetch players, falling back to mock data', e);
@@ -1552,16 +1444,11 @@ export function HomeContent() {
 
   const fetchLeaderboard = async () => {
     try {
-      const apiUrl = getApiUrl();
-      const res = await fetchWithTimeout(`${apiUrl}/get-leaderboard`);
-      if (res.ok) {
-        const data = await res.json();
-        const fetchedLeaderboard: Player[] = data.leaderboard || [];
-        if (fetchedLeaderboard.length > 0) {
-          setLeaderboard(fetchedLeaderboard);
-          setIsBackendUnavailable(data.degraded === true);
-          return;
-        }
+      const data = await fetchLeaderboardData();
+      if (data && data.leaderboard.length > 0) {
+        setLeaderboard(data.leaderboard);
+        setIsBackendUnavailable(data.degraded);
+        return;
       }
     } catch (e) {
       console.warn('Failed to fetch leaderboard, falling back to mock data', e);
@@ -1870,7 +1757,7 @@ export function HomeContent() {
     await sleep(1500);
     if (matchTokenRef.current !== token) return undefined;
 
-    const aiRes = await getAiMoveMock(matchResult.player2.playerId, 'choose', currentRemainingChairs, {
+    const aiRes = await fetchAiMove(matchResult.player2.playerId, 'choose', currentRemainingChairs, {
       selfScore: matchResult.scores.p2,
       opponentScore: matchResult.scores.p1,
       selfShocks: matchResult.shocks.p2,
@@ -1922,7 +1809,7 @@ export function HomeContent() {
     await sleep(1500);
     if (matchTokenRef.current !== token) return undefined;
 
-    const aiRes = await getAiMoveMock(matchResult.player2.playerId, 'set', currentRemainingChairs, {
+    const aiRes = await fetchAiMove(matchResult.player2.playerId, 'set', currentRemainingChairs, {
       selfScore: matchResult.scores.p2,
       opponentScore: matchResult.scores.p1,
       selfShocks: matchResult.shocks.p2,
