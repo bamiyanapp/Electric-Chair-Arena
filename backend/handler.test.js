@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createRequire } from 'module';
 import Module from 'module';
 import { GAME_RULES } from './rules.js';
+import { readFileSync } from 'fs';
 
 // handler.js内部のrequire('./dynamoClient.js')はCJSのrequireで読み込まれるため、
 // commentary.test.jsと同様にvi.mockではインターセプトできない。
@@ -131,6 +132,37 @@ Module._cache[dynamoClientPath] = fakeDynamoClientModule;
 delete Module._cache[handlerPath];
 
 const { getPlayers, startMatch, getMatchResult, getLeaderboard, getMatches, saveMatch, generateCommentary, getAiMove, reportClientError } = requireFromHere('./handler.js');
+
+// レーティング変動が起きる試合は、ターンログの再生結果と申告が一致しないと
+// 400になる（issue #523）。共通フィクスチャのシナリオから、フロントエンドが
+// 送る形のログを組み立てる。
+const gameScenarios = JSON.parse(
+  readFileSync(new URL('../shared-fixtures/game-scenarios.json', import.meta.url), 'utf-8')
+).scenarios;
+function scenarioLogs(name, humanSide = 'p1') {
+  const scenario = gameScenarios.find((entry) => entry.name === name);
+  const scores = { p1: 0, p2: 0 };
+  const shocks = { p1: 0, p2: 0 };
+  let remaining = Array.from({ length: GAME_RULES.TOTAL_CHAIRS }, (_, i) => i + 1);
+  return scenario.turns.map((turn, i) => {
+    if (turn.isShocked) {
+      shocks[turn.chooser] += 1;
+      scores[turn.chooser] = 0;
+    } else {
+      scores[turn.chooser] += turn.chosenChair;
+    }
+    remaining = remaining.filter((chair) => chair !== turn.chosenChair);
+    return {
+      turn: i + 1,
+      isHumanSetter: turn.chooser !== humanSide,
+      chosenChair: turn.chosenChair,
+      isShocked: turn.isShocked,
+      remainingChairs: [...remaining],
+      scores: { ...scores },
+      shocks: { ...shocks },
+    };
+  });
+}
 
 describe('Backend Handler Specification Tests', () => {
   beforeEach(() => {
@@ -608,6 +640,18 @@ describe('Backend Handler Specification Tests', () => {
     expect(resError.statusCode).toBe(500);
   });
 
+  it('restricts CORS to the allowed origins (issue #536)', async () => {
+    const allowed = await getPlayers({ headers: { origin: 'https://bamiyanapp.github.io' } });
+    expect(allowed.headers['Access-Control-Allow-Origin']).toBe('https://bamiyanapp.github.io');
+
+    const local = await getPlayers({ headers: { Origin: 'http://localhost:3000' } });
+    expect(local.headers['Access-Control-Allow-Origin']).toBe('http://localhost:3000');
+
+    const disallowed = await getPlayers({ headers: { origin: 'https://example.com' } });
+    expect(disallowed.headers['Access-Control-Allow-Origin']).not.toBe('*');
+    expect(disallowed.headers['Access-Control-Allow-Origin']).not.toBe('https://example.com');
+  });
+
   it('should handle saveMatch correctly', async () => {
     // Missing parameters
     const resMissing = await saveMatch({});
@@ -634,9 +678,9 @@ describe('Backend Handler Specification Tests', () => {
         player1Id: 'human',
         player2Id: 'ai-okano',
         winnerId: 'human',
-        scores: { p1: 10, p2: 5 },
-        shocks: { p1: 0, p2: 1 },
-        logs: []
+        scores: { p1: 40, p2: 32 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('score-win-p1')
       })
     });
     expect(resSuccess.statusCode).toBe(200);
@@ -654,9 +698,9 @@ describe('Backend Handler Specification Tests', () => {
         player1Id: 'ai-okano',
         player2Id: 'human',
         winnerId: 'human',
-        scores: { p1: 5, p2: 10 },
-        shocks: { p1: 1, p2: 0 },
-        logs: []
+        scores: { p1: 35, p2: 40 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('score-win-p2', 'p2')
       })
     });
     expect(resSuccess2.statusCode).toBe(200);
@@ -731,6 +775,9 @@ describe('Backend Handler Specification Tests', () => {
           player1Id: 'human',
           player2Id: 'ai-okano',
           winnerId: 'ai-okano',
+          scores: { p1: 35, p2: 40 },
+          shocks: { p1: 0, p2: 0 },
+          logs: scenarioLogs('score-win-p2'),
         }),
       });
       return JSON.parse(res.body).match.ratingDiff;
@@ -839,6 +886,66 @@ describe('Backend Handler Specification Tests', () => {
     expect(resDuplicate.statusCode).toBe(400);
   });
 
+  it('rejects a rated match whose declared winner contradicts the replayed logs (issue #523)', async () => {
+    const res = await saveMatch({
+      body: JSON.stringify({
+        matchId: 'test-replay-forged-winner',
+        player1Id: 'human',
+        player2Id: 'ai-okano',
+        // ログ上はp2（AI）の勝ちだが、人間の勝ちと申告する
+        winnerId: 'human',
+        scores: { p1: 35, p2: 40 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('score-win-p2'),
+      }),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(dynamoSendMock.mock.calls.some(([c]) => c.constructor.name === 'TransactWriteCommand')).toBe(false);
+  });
+
+  it('rejects a rated match with tampered scores, missing logs, or logs past the decision (issue #523)', async () => {
+    const base = {
+      player1Id: 'human',
+      player2Id: 'ai-okano',
+      winnerId: 'human',
+      scores: { p1: 40, p2: 32 },
+      shocks: { p1: 0, p2: 0 },
+      logs: scenarioLogs('score-win-p1'),
+    };
+    const tampered = await saveMatch({
+      body: JSON.stringify({ ...base, matchId: 'test-replay-tampered', scores: { p1: 40, p2: 0 } }),
+    });
+    expect(tampered.statusCode).toBe(400);
+
+    const missing = await saveMatch({
+      body: JSON.stringify({ ...base, matchId: 'test-replay-missing-logs', logs: undefined }),
+    });
+    expect(missing.statusCode).toBe(400);
+
+    const extraLogs = [...base.logs, {
+      turn: base.logs.length + 1, isHumanSetter: true, chosenChair: 3, isShocked: false,
+    }];
+    const extra = await saveMatch({
+      body: JSON.stringify({ ...base, matchId: 'test-replay-extra-log', logs: extraLogs }),
+    });
+    expect(extra.statusCode).toBe(400);
+  });
+
+  it('accepts a rated draw whose logs replay to a draw (issue #523)', async () => {
+    const res = await saveMatch({
+      body: JSON.stringify({
+        matchId: 'test-replay-draw',
+        player1Id: 'human',
+        player2Id: 'ai-okano',
+        winnerId: 'draw',
+        scores: { p1: 36, p2: 36 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('draw'),
+      }),
+    });
+    expect(res.statusCode).toBe(200);
+  });
+
   it('should persist the AI rating update to DynamoDB when saveMatch succeeds', async () => {
     await saveMatch({
       body: JSON.stringify({
@@ -846,9 +953,9 @@ describe('Backend Handler Specification Tests', () => {
         player1Id: 'human',
         player2Id: 'ai-okano',
         winnerId: 'ai-okano',
-        scores: { p1: 5, p2: 40 },
-        shocks: { p1: 2, p2: 0 },
-        logs: [],
+        scores: { p1: 35, p2: 40 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('score-win-p2'),
       }),
     });
 
@@ -867,9 +974,9 @@ describe('Backend Handler Specification Tests', () => {
         player1Id: 'human',
         player2Id: 'ai-okano',
         winnerId: 'ai-okano',
-        scores: { p1: 5, p2: 40 },
-        shocks: { p1: 2, p2: 0 },
-        logs: [],
+        scores: { p1: 35, p2: 40 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('score-win-p2'),
       }),
     });
     const winBody = JSON.parse(resAiWins.body);
@@ -881,9 +988,9 @@ describe('Backend Handler Specification Tests', () => {
         player1Id: 'human',
         player2Id: 'ai-junior',
         winnerId: 'human',
-        scores: { p1: 40, p2: 5 },
-        shocks: { p1: 0, p2: 2 },
-        logs: [],
+        scores: { p1: 40, p2: 32 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('score-win-p1'),
       }),
     });
     const lossBody = JSON.parse(resAiLoses.body);
@@ -909,9 +1016,9 @@ describe('Backend Handler Specification Tests', () => {
           player1Id: 'human',
           player2Id: 'ai-koyabu',
           winnerId: 'ai-koyabu',
-          scores: { p1: 0, p2: 40 },
+          scores: { p1: 35, p2: 40 },
           shocks: { p1: 0, p2: 0 },
-          logs: [],
+          logs: scenarioLogs('score-win-p2'),
         }),
       }),
       saveMatch({
@@ -920,9 +1027,9 @@ describe('Backend Handler Specification Tests', () => {
           player1Id: 'human',
           player2Id: 'ai-koyabu',
           winnerId: 'ai-koyabu',
-          scores: { p1: 0, p2: 40 },
+          scores: { p1: 35, p2: 40 },
           shocks: { p1: 0, p2: 0 },
-          logs: [],
+          logs: scenarioLogs('score-win-p2'),
         }),
       }),
     ]);
@@ -967,9 +1074,9 @@ describe('Backend Handler Specification Tests', () => {
       player1Id: 'human',
       player2Id: 'ai-nash',
       winnerId: 'ai-nash',
-      scores: { p1: 0, p2: 40 },
+      scores: { p1: 35, p2: 40 },
       shocks: { p1: 0, p2: 0 },
-      logs: [],
+      logs: scenarioLogs('score-win-p2'),
     };
     const before = await findPlayer('ai-nash');
 
@@ -1003,7 +1110,9 @@ describe('Backend Handler Specification Tests', () => {
         player1Id: 'human',
         player2Id: 'ai-okano',
         winnerId: 'human',
-        logs: [],
+        scores: { p1: 40, p2: 32 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('score-win-p1'),
       }),
     });
 
@@ -1057,19 +1166,22 @@ describe('Backend Handler Specification Tests', () => {
     expect(JSON.parse(matchResultRes.body).match).toEqual(dbMatch);
   });
 
-  it('should record the match to DynamoDB even when optional fields (scores/shocks/logs) are omitted', async () => {
+  it('should record a non-rated match to DynamoDB even when optional fields (scores/shocks/logs) are omitted', async () => {
+    // レーティング変動が起きる試合ではlogsが必須になる（issue #523）ため、
+    // 省略できるのはPvP等の非レーティング試合に限る。
     const res = await saveMatch({
       body: JSON.stringify({
         matchId: 'test-missing-optional-fields',
-        player1Id: 'human',
-        player2Id: 'ai-okano',
-        winnerId: 'human',
+        player1Id: 'p1',
+        player2Id: 'p2',
+        winnerId: 'p1',
+        mode: 'pvp',
       })
     });
 
     expect(res.statusCode).toBe(200);
-    const txCommand = dynamoSendMock.mock.calls.at(-1)[0];
-    expect(txCommand.input.TransactItems[0].Put.Item.matchId).toBe('test-missing-optional-fields');
+    const putCommand = dynamoSendMock.mock.calls.at(-1)[0];
+    expect(putCommand.input.Item.matchId).toBe('test-missing-optional-fields');
   });
 
   it('should still return the match result even if recording to DynamoDB fails', async () => {
@@ -1087,9 +1199,9 @@ describe('Backend Handler Specification Tests', () => {
         player1Id: 'human',
         player2Id: 'ai-okano',
         winnerId: 'human',
-        scores: { p1: 10, p2: 5 },
-        shocks: { p1: 0, p2: 1 },
-        logs: []
+        scores: { p1: 40, p2: 32 },
+        shocks: { p1: 0, p2: 0 },
+        logs: scenarioLogs('score-win-p1')
       })
     });
 
@@ -1130,7 +1242,7 @@ describe('Backend Handler Specification Tests', () => {
     process.env.GEMINI_API = originalEnv;
 
     // GEMINI_API設定時の実際のGemini呼び出し(成功/失敗/タイムアウト)は
-    // commentary.test.jsで@google/genaiをモックした上で決定的に検証済み。
+    // commentary.test.jsでfetchをモックした上で決定的に検証済み。
     // ここでダミーキーのまま実ネットワーク呼び出しを行うと、CI環境の
     // ネットワーク条件次第でCOMMENTARY_TIMEOUT_MS(5000ms)の内部タイムアウトと
     // vitestの既定テストタイムアウト(5000ms)が競合し断続的に失敗することを

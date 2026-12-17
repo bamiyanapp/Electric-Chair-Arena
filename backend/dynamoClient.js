@@ -20,3 +20,5 @@ module.exports.docClient = DynamoDBDocumentClient.from(client, {
 });
 module.exports.MATCHES_TABLE = process.env.MATCHES_TABLE || 'electric-chair-arena-backend-matches-dev';
 module.exports.PLAYERS_TABLE = process.env.PLAYERS_TABLE || 'electric-chair-arena-backend-players-dev';
+module.exports.COMMENTARY_RATE_LIMIT_TABLE =
+  process.env.COMMENTARY_RATE_LIMIT_TABLE || 'electric-chair-arena-backend-commentary-rate-limit-dev';

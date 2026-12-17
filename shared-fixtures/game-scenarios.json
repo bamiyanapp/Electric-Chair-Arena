@@ -1,0 +1,113 @@
+{
+  "description": "フロントエンド（TypeScript）とバックエンド（JavaScript）のゲームルール・勝敗判定の一致を検証する共通フィクスチャ（issue #529）。turnsのchooserは座る側、isShockedは感電の有無を表す。expected.winnerは未決着の場合に空文字列とする。",
+  "rules": {
+    "TOTAL_CHAIRS": 12,
+    "WINNING_SCORE": 40,
+    "MAX_SHOCKS": 3,
+    "MIN_CHAIRS_TO_END": 1
+  },
+  "scenarios": [
+    {
+      "name": "score-win-p1",
+      "turns": [
+        { "chooser": "p1", "chosenChair": 12, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 11, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 10, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 9, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 8, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 7, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 6, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 5, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 4, "isShocked": false }
+      ],
+      "expected": { "scores": { "p1": 40, "p2": 32 }, "shocks": { "p1": 0, "p2": 0 }, "winner": "p1" }
+    },
+    {
+      "name": "score-win-p2",
+      "turns": [
+        { "chooser": "p1", "chosenChair": 11, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 12, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 9, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 10, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 7, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 8, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 5, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 6, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 3, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 4, "isShocked": false }
+      ],
+      "expected": { "scores": { "p1": 35, "p2": 40 }, "shocks": { "p1": 0, "p2": 0 }, "winner": "p2" }
+    },
+    {
+      "name": "shock-loss-p2",
+      "turns": [
+        { "chooser": "p1", "chosenChair": 12, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 11, "isShocked": true },
+        { "chooser": "p1", "chosenChair": 10, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 9, "isShocked": true },
+        { "chooser": "p1", "chosenChair": 8, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 7, "isShocked": true }
+      ],
+      "expected": { "scores": { "p1": 30, "p2": 0 }, "shocks": { "p1": 0, "p2": 3 }, "winner": "p1" }
+    },
+    {
+      "name": "chairs-end-score-diff",
+      "turns": [
+        { "chooser": "p1", "chosenChair": 1, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 2, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 3, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 4, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 5, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 6, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 7, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 8, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 9, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 10, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 11, "isShocked": false }
+      ],
+      "expected": { "scores": { "p1": 36, "p2": 30 }, "shocks": { "p1": 0, "p2": 0 }, "winner": "p1" }
+    },
+    {
+      "name": "chairs-end-shock-diff",
+      "turns": [
+        { "chooser": "p1", "chosenChair": 12, "isShocked": true },
+        { "chooser": "p2", "chosenChair": 11, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 10, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 9, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 8, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 7, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 5, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 2, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 4, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 1, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 3, "isShocked": false }
+      ],
+      "expected": { "scores": { "p1": 30, "p2": 30 }, "shocks": { "p1": 1, "p2": 0 }, "winner": "p2" }
+    },
+    {
+      "name": "draw",
+      "turns": [
+        { "chooser": "p1", "chosenChair": 12, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 11, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 10, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 9, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 7, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 8, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 4, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 5, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 2, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 3, "isShocked": false },
+        { "chooser": "p1", "chosenChair": 1, "isShocked": false }
+      ],
+      "expected": { "scores": { "p1": 36, "p2": 36 }, "shocks": { "p1": 0, "p2": 0 }, "winner": "draw" }
+    },
+    {
+      "name": "unfinished",
+      "turns": [
+        { "chooser": "p1", "chosenChair": 12, "isShocked": false },
+        { "chooser": "p2", "chosenChair": 11, "isShocked": false }
+      ],
+      "expected": { "scores": { "p1": 12, "p2": 11 }, "shocks": { "p1": 0, "p2": 0 }, "winner": "" }
+    }
+  ]
+}

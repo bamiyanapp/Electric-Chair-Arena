@@ -320,6 +320,16 @@ const nextConfig = {
 
 ---
 
+# ドキュメント
+
+* [システムアーキテクチャ設計](docs/architecture.md)
+* [データベース設計](docs/db_design.md)
+* [要件定義](docs/requirements.md)
+* [画面遷移](docs/screen_transitions.md)
+* [セキュリティポリシー](SECURITY.md)
+
+---
+
 # ライセンス
 
 本プロジェクトは非公式のファンプロジェクトです。

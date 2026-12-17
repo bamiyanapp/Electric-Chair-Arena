@@ -1,0 +1,59 @@
+import { describe, it, expect } from 'vitest';
+import {
+  isValidGameLog,
+  isValidMatchRecord,
+  isValidMatchResult,
+  isValidPlayer,
+  parseStoredMatches,
+} from './storage';
+
+const validRecord = {
+  matchId: 'match-1',
+  player1Id: 'human',
+  player2Id: 'ai-okano',
+  winnerId: 'human',
+  ratingDiff: 16,
+  createdAt: '2026-12-17T00:00:00.000Z',
+  logs: [],
+  mode: 'human',
+};
+
+describe('storage validation (issue #527)', () => {
+  it('accepts a well-formed match record and rejects malformed ones', () => {
+    expect(isValidMatchRecord(validRecord)).toBe(true);
+    expect(isValidMatchRecord({ ...validRecord, mode: 'invalid' })).toBe(false);
+    expect(isValidMatchRecord({ ...validRecord, logs: [{ turn: '1' }] })).toBe(false);
+    expect(isValidMatchRecord(null)).toBe(false);
+    expect(isValidMatchRecord('match')).toBe(false);
+  });
+
+  it('parses stored matches, dropping invalid entries and the legacy mock', () => {
+    const raw = JSON.stringify([
+      validRecord,
+      { ...validRecord, matchId: 'match-1718970000000' },
+      { broken: true },
+    ]);
+    expect(parseStoredMatches(raw).map((m) => m.matchId)).toEqual(['match-1']);
+    expect(parseStoredMatches('{"not":"an array"}')).toEqual([]);
+  });
+
+  it('validates game logs, players, and match results', () => {
+    expect(isValidGameLog({
+      turn: 1, isHumanSetter: true, chosenChair: 3, isShocked: false, remainingChairs: [1, 2],
+    })).toBe(true);
+    expect(isValidGameLog({ turn: 1 })).toBe(false);
+    expect(isValidPlayer({ playerId: 'ai-okano', name: '岡野陽一風AI' })).toBe(true);
+    expect(isValidPlayer({ playerId: 'ai-okano' })).toBe(false);
+    expect(isValidMatchResult({
+      matchId: 'match-1',
+      mode: 'human',
+      player1: { playerId: 'human', name: 'あなた (人間)' },
+      player2: { playerId: 'ai-okano', name: '岡野陽一風AI' },
+      winner: '',
+      scores: { p1: 0, p2: 0 },
+      shocks: { p1: 0, p2: 0 },
+      logs: [],
+    })).toBe(true);
+    expect(isValidMatchResult({ matchId: 'match-1', mode: 'invalid' })).toBe(false);
+  });
+});
