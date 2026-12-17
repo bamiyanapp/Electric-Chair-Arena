@@ -276,6 +276,37 @@ describe('Backend Handler Specification Tests', () => {
     errorSpy.mockRestore();
   });
 
+  it('DynamoDB障害時は[OpsError]をログへ出し、degraded付きで初期データを返す（issue #522）', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    dynamoSendMock.mockImplementation(() => Promise.reject(new Error('DynamoDB unavailable')));
+
+    const playersBody = JSON.parse((await getPlayers({})).body);
+    expect(playersBody.players.length).toBeGreaterThan(0);
+    expect(playersBody.degraded).toBe(true);
+
+    const leaderboardBody = JSON.parse((await getLeaderboard({})).body);
+    expect(leaderboardBody.degraded).toBe(true);
+
+    const matchesBody = JSON.parse((await getMatches({})).body);
+    expect(matchesBody.matches).toBeInstanceOf(Array);
+    expect(matchesBody.degraded).toBe(true);
+
+    const opsErrorCalls = errorSpy.mock.calls.filter(([first]) => first === '[OpsError]');
+    const operations = opsErrorCalls.map(([, payload]) => JSON.parse(payload).operation);
+    expect(operations).toEqual(['loadPlayers', 'loadPlayers', 'loadMatches']);
+    expect(JSON.parse(opsErrorCalls[0][1]).message).toBe('DynamoDB unavailable');
+    errorSpy.mockRestore();
+  });
+
+  it('DynamoDBが空（未登録）の場合は初期データを返すがdegradedを付けない（issue #522）', async () => {
+    const playersBody = JSON.parse((await getPlayers({})).body);
+    expect(playersBody.players.length).toBeGreaterThan(0);
+    expect(playersBody.degraded).toBeUndefined();
+
+    const matchesBody = JSON.parse((await getMatches({})).body);
+    expect(matchesBody.degraded).toBeUndefined();
+  });
+
   it('should fail getMatchResult if matchId is missing or invalid', async () => {
     const responseNoId = await getMatchResult({});
     expect(responseNoId.statusCode).toBe(400);

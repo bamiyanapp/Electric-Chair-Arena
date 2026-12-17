@@ -1,6 +1,6 @@
-# データベース設計（インメモリ実装 + DynamoDB書き込み）
+# データベース設計（DynamoDB）
 
-現状の実装（`backend/handler.js`）は、読み取り（一覧・詳細取得）についてLambdaプロセス内のインメモリ配列を参照する（`playersDb`, `matchesDb`）。一方、試合終了時（`startMatch` / `saveMatch`）にはスコアボードを `Matches` DynamoDBテーブルへも書き込む。テーブル定義は `backend/serverless.yml` の `MatchesTable` リソース、書き込み処理は `backend/dynamoClient.js` を参照する。DynamoDBへの書き込みに失敗した場合もAPIレスポンスは通常通り返す（ベストエフォートの記録であり、書き込み失敗が対戦結果のレスポンスをブロックしない）。以下は現在のデータ構造を記述したものであり、DynamoDBのスキーマとしても利用される。
+現状の実装（`backend/handler.js`）は、読み取りも書き込みもDynamoDBに対して行う。テーブルは `PlayersTable`（プレイヤー）と `MatchesTable`（試合）である。定義は `backend/serverless.yml` を参照する。クライアントは `backend/dynamoClient.js` を参照する。初期データは `backend/seedData.js` に定義し、`backend/seed.js` で投入する。読み取り時にテーブルが空の場合と、取得に失敗した場合は、初期データへフォールバックする。取得失敗時は `[OpsError]` ログを出し、一覧系の応答へ `degraded: true` を付ける（issue #522）。DynamoDBへの書き込みに失敗した場合もAPIレスポンスは通常通り返す（ベストエフォートの記録であり、書き込み失敗が対戦結果のレスポンスをブロックしない）。以下は現在のデータ構造を記述したものである。
 
 ## 1. データ構造
 
@@ -41,9 +41,9 @@
 
 ## 2. アクセスパターン
 
-1. **AIモデル一覧の取得**: `playersDb` の全件参照（`getPlayers`）
-2. **レーティング順ランキングの取得**: `playersDb` をレーティング降順にソート（`getLeaderboard`）
-3. **対戦結果の保存**: `matchesDb` への追加（`saveMatch`）、保存時に `winner` 側AIの `rating` / `matchCount` を更新
-4. **対戦履歴の取得**: `matchesDb` の全件・単件参照（`getMatches`, `getMatchResult`）
+1. **AIモデル一覧の取得**: `PlayersTable` の全件Scan（`getPlayers`）
+2. **レーティング順ランキングの取得**: `PlayersTable` の全件Scan結果をレーティング降順にソート（`getLeaderboard`）
+3. **対戦結果の保存**: `MatchesTable` への追加（`startMatch` / `saveMatch`）。保存時に勝敗両AIの `rating` / `winCount` / `matchCount` を加算更新する
+4. **対戦履歴の取得**: `MatchesTable` のScanを全ページ読み、作成日時の降順で最新50件を返す（`getMatches`、issue #525）。単件は `matchId` でGetする（`getMatchResult`）
 
-データはLambdaプロセスのメモリ上にのみ存在し、永続化されない（再デプロイやコールドスタートで初期データにリセットされる）。
+データはDynamoDBへ永続化され、再デプロイやコールドスタートでも保持される。
