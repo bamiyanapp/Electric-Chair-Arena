@@ -4,6 +4,11 @@
   "extends": ["github>bamiyanapp/dev-standards"],
   "packageRules": [
     {
+      "description": "メジャー（破壊的）依存更新は自動マージ対象外として手動確認を残すため、risk: highラベルを付ける（自動マージ方針）",
+      "matchUpdateTypes": ["major"],
+      "addLabels": ["risk: high"]
+    },
+    {
       "matchPackageNames": ["serverless"],
       "allowedVersions": "<4.0.0",
       "description": "Serverless Framework v4以降はCLI起動時にSaaSへのサインインが必須になりCIでのデプロイが失敗するため、サインイン不要なv3系に固定する"

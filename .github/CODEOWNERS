@@ -21,3 +21,6 @@
 # 依存更新の経路（共通設定の取り込み、サブモジュール）
 /renovate.json @bamiyanapp
 /dev-standards @bamiyanapp
+
+# インフラ・IAM・DynamoDB定義は、手動確認を残す（自動マージ方針）
+/backend/serverless.yml @bamiyanapp
