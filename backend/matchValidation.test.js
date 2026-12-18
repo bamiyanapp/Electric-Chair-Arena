@@ -29,3 +29,45 @@ describe('validateSaveMatchRequest (issue #528)', () => {
     }, isPseudo)).toContain('logs are required');
   });
 });
+
+const { validateAiMoveRequest } = requireFromHere('./matchValidation.js');
+
+describe('validateAiMoveRequest (issue #528)', () => {
+  it('accepts a minimal valid body and a full body with opponent history', () => {
+    expect(validateAiMoveRequest({
+      aiPlayerId: 'ai-okano', role: 'set', remainingChairs: [1, 2, 3],
+    })).toBeUndefined();
+    expect(validateAiMoveRequest({
+      aiPlayerId: 'ai-okano', role: 'choose', remainingChairs: [1, 2, 3],
+      selfScore: 10, opponentScore: 5, selfShocks: 1, opponentShocks: 0,
+      opponentHistory: {
+        setterActions: [{ chosenChair: 2, availableChairs: [1, 2, 3] }],
+        chooserActions: [],
+      },
+    })).toBeUndefined();
+  });
+
+  it('rejects missing parameters, invalid chairs/role, and invalid state', () => {
+    expect(validateAiMoveRequest({ role: 'set' })).toContain('Missing parameters');
+    expect(validateAiMoveRequest({
+      aiPlayerId: 'ai-okano', role: 'set', remainingChairs: [],
+    })).toContain('remainingChairs');
+    expect(validateAiMoveRequest({
+      aiPlayerId: 'ai-okano', role: 'invalid', remainingChairs: [1],
+    })).toContain('role');
+    expect(validateAiMoveRequest({
+      aiPlayerId: 'ai-okano', role: 'set', remainingChairs: [1], selfScore: -1,
+    })).toContain('non-negative integers');
+  });
+
+  it('rejects malformed opponent history', () => {
+    expect(validateAiMoveRequest({
+      aiPlayerId: 'ai-okano', role: 'set', remainingChairs: [1],
+      opponentHistory: { setterActions: [{ chosenChair: 9, availableChairs: [1, 2] }] },
+    })).toContain('opponentHistory');
+    expect(validateAiMoveRequest({
+      aiPlayerId: 'ai-okano', role: 'set', remainingChairs: [1],
+      opponentHistory: [],
+    })).toContain('opponentHistory');
+  });
+});

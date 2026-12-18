@@ -3,7 +3,7 @@
 const { replayMatchLogs } = require('./matchReplay.js');
 const { GAME_RULES } = require('./rules.js');
 
-// save-matchリクエストの検証（issue #528でhandler.jsから抽出）。
+// save-match・ai-moveリクエストの検証（issue #528でhandler.jsから抽出）。
 // 疑似プレイヤーIDの判定は呼び出し側から注入し、このモジュールを
 // handler.jsの定数から切り離す。
 
@@ -112,4 +112,66 @@ function validateSaveMatchRequest(body, isHumanPseudoPlayerId) {
   );
 }
 
-module.exports = { validateSaveMatchRequest };
+
+// opponentHistory.setterActions/chooserActionsの各要素
+// { chosenChair: number, availableChairs: number[] } の形式を検証する
+// (issue #167)。availableChairsはchosenChairを実際に選んだ時点での選択肢
+// (残り椅子)であり、chosenChairを含む有効な椅子番号の配列でなければならない。
+function isValidOpponentAction(action, isValidChairNumber) {
+  if (!action || typeof action !== 'object') return false;
+  const { chosenChair, availableChairs } = action;
+  return (
+    isValidChairNumber(chosenChair) &&
+    Array.isArray(availableChairs) &&
+    availableChairs.length > 0 &&
+    availableChairs.every(isValidChairNumber) &&
+    availableChairs.includes(chosenChair)
+  );
+}
+
+// opponentHistory自体は任意項目。省略時はcomputeAiMove側で観測無し(0件)として
+// 扱われ、従来通りの均衡プレイにフォールバックする。指定された場合のみ、
+// setterActions/chooserActions(いずれも任意)の形式を検証する。1試合の
+// ターン数はGAME_RULES.TOTAL_CHAIRSを超えないため、それぞれの配列長も
+// 同じ上限で制限する。
+function isValidOpponentHistory(opponentHistory, isValidChairNumber) {
+  if (opponentHistory === undefined) return true;
+  if (!opponentHistory || typeof opponentHistory !== 'object' || Array.isArray(opponentHistory)) return false;
+  const { setterActions, chooserActions } = opponentHistory;
+  const isValidActionList = (actions) =>
+    actions === undefined || (
+      Array.isArray(actions) &&
+      actions.length <= GAME_RULES.TOTAL_CHAIRS &&
+      actions.every((a) => isValidOpponentAction(a, isValidChairNumber))
+    );
+  return isValidActionList(setterActions) && isValidActionList(chooserActions);
+}
+
+// ai-moveのリクエストボディを検証し、問題があればクライアント向け
+// エラーメッセージを返す。問題なければundefinedを返す（issue #528）。
+// 対局状態(スコア・感電回数)は任意項目。省略した呼び出し元に対しては
+// 従来通り状態非依存のロジックにフォールバックする(computeAiMove側の
+// デフォルト値による)ため、指定された場合のみ形式を検証する。
+function validateAiMoveRequest(body) {
+  const { aiPlayerId, role, remainingChairs, selfScore, opponentScore, selfShocks, opponentShocks, opponentHistory } = body;
+  if (!aiPlayerId || !role || !remainingChairs) {
+    return 'Missing parameters';
+  }
+  const isValidChairNumber = (c) => Number.isInteger(c) && c >= 1 && c <= GAME_RULES.TOTAL_CHAIRS;
+  const isValidRemainingChairs = Array.isArray(remainingChairs) &&
+    remainingChairs.length > 0 &&
+    remainingChairs.every(isValidChairNumber);
+  if (!isValidRemainingChairs || (role !== 'set' && role !== 'choose')) {
+    return 'remainingChairs must be a non-empty array of valid chair numbers, and role must be "set" or "choose"';
+  }
+  const isValidOptionalNonNegativeInt = (v) => v === undefined || (Number.isInteger(v) && v >= 0);
+  if (![selfScore, opponentScore, selfShocks, opponentShocks].every(isValidOptionalNonNegativeInt)) {
+    return 'selfScore/opponentScore/selfShocks/opponentShocks must be non-negative integers if provided';
+  }
+  if (!isValidOpponentHistory(opponentHistory, isValidChairNumber)) {
+    return 'opponentHistory must contain setterActions/chooserActions arrays of { chosenChair, availableChairs } if provided';
+  }
+  return undefined;
+}
+
+module.exports = { validateSaveMatchRequest, validateAiMoveRequest };

@@ -128,8 +128,34 @@ async function applyStartMatchRatingUpdates(winnerId, p1, p2) {
   return { winner, ratingDiff };
 }
 
+
+// AI同士の自己対戦を最後まで進め、最終状態と勝者を返す（issue #528）。
+// レーティング更新・保存は呼び出し側（handler.js）の責務とする。
+function runStartMatchSimulation(p1, p2) {
+  let remainingChairs = Array.from({ length: GAME_RULES.TOTAL_CHAIRS }, (_, i) => i + 1);
+  const scores = { p1: 0, p2: 0 };
+  const shocks = { p1: 0, p2: 0 };
+  const logs = [];
+  let turn = 1;
+
+  const isOver = () => {
+    if (scores.p1 >= GAME_RULES.WINNING_SCORE || scores.p2 >= GAME_RULES.WINNING_SCORE) return true;
+    if (shocks.p1 >= GAME_RULES.MAX_SHOCKS || shocks.p2 >= GAME_RULES.MAX_SHOCKS) return true;
+    if (remainingChairs.length <= GAME_RULES.MIN_CHAIRS_TO_END) return true;
+    return false;
+  };
+
+  while (!isOver()) {
+    remainingChairs = playStartMatchTurn(turn, p1, p2, remainingChairs, scores, shocks, logs);
+    turn++;
+  }
+
+  return { scores, shocks, logs, winnerId: resolveStartMatchWinner(p1, p2, scores, shocks) };
+}
+
 module.exports = {
   playStartMatchTurn,
+  runStartMatchSimulation,
   resolveStartMatchWinner,
   applyStartMatchRatingUpdates,
 };

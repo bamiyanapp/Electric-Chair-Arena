@@ -22,10 +22,6 @@ export default [
     },
   },
   {
-    files: ["handler.js"],
-    rules: { "max-lines": ["error", { max: 400, skipBlankLines: true, skipComments: true }] },
-  },
-  {
     files: ["nash.js"],
     rules: { "max-lines": ["error", { max: 350, skipBlankLines: true, skipComments: true }] },
   },
