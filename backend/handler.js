@@ -2,29 +2,21 @@
 
 const { randomUUID } = require('crypto');
 const { GAME_RULES } = require('./rules.js');
-const { PutCommand, UpdateCommand, TransactWriteCommand } = require('@aws-sdk/lib-dynamodb');
-const { docClient, MATCHES_TABLE, COMMENTARY_RATE_LIMIT_TABLE } = require('./dynamoClient.js');
 const { buildClientErrorLogPayload } = require('./clientErrorReporting.js');
 const { corsHeaders, errorResponse } = require('./http.js');
-const {
-  sanitizeGameStateForCommentary,
-  sanitizeActionForCommentary,
-  requestGeminiCommentary,
-} = require('./geminiCommentary.js');
 const { validateSaveMatchRequest } = require('./matchValidation.js');
-const { incrementCommentaryCounter } = require('./commentaryRateLimit.js');
 const { computeAiMove } = require('./aiStrategy.js');
 const {
   isHumanPseudoPlayerId,
   makeHumanPseudoPlayer,
-  computeEloDiff,
   recordMatchToDynamo,
-  buildPlayerRatingUpdateInput,
   loadPlayers,
   getPlayerById,
   loadMatches,
   getMatchById,
 } = require('./repository.js');
+const { generateCommentary } = require('./commentaryHandler.js');
+const { planAiRatingUpdate, persistSavedMatch } = require('./matchPersistence.js');
 const {
   playStartMatchTurn,
   resolveStartMatchWinner,
@@ -289,172 +281,7 @@ module.exports.startMatch = async (event) => {
   }
 };
 
-const COMMENTARY_MAX_BODY_LENGTH = 10 * 1024; // これを超えるリクエストボディは即座に拒否する
-const COMMENTARY_CACHE_MAX_SIZE = 200;
-const commentaryCache = new Map();
-
-module.exports.generateCommentary = async (event) => {
-  try {
-    if (event.body && event.body.length > COMMENTARY_MAX_BODY_LENGTH) {
-      return {
-        statusCode: 413,
-        headers: corsHeaders(event),
-        body: JSON.stringify({ error: 'Request body too large' }),
-      };
-    }
-
-    const body = event.body ? JSON.parse(event.body) : {};
-    const gameState = sanitizeGameStateForCommentary(body.gameState);
-    const action = sanitizeActionForCommentary(body.action);
-
-    const generateMockCommentary = () => {
-      if (action.isShocked) {
-        return '「おおっと！ここで痛恨のビリビリだあああ！」';
-      } else if (action.chosenChair) {
-        return `「${action.chosenChair}番の椅子で勝負に出た！見事セーフ！」`;
-      }
-      return '「熱い戦いが続いています！」';
-    };
-
-    if (!process.env.GEMINI_API) {
-      console.warn('GEMINI_API is not configured, returning mock commentary.');
-      return {
-        statusCode: 200,
-        headers: corsHeaders(event),
-        body: JSON.stringify({ commentary: generateMockCommentary() })
-      };
-    }
-
-    const cacheKey = JSON.stringify({ gameState, action });
-    const cached = commentaryCache.get(cacheKey);
-    if (cached) {
-      // LRU相当: 再利用したエントリを最新として挿入し直す
-      commentaryCache.delete(cacheKey);
-      commentaryCache.set(cacheKey, cached);
-      return {
-        statusCode: 200,
-        headers: corsHeaders(event),
-        body: JSON.stringify({ commentary: cached }),
-      };
-    }
-
-    const prompt = `あなたは「ビリビリ椅子取りゲーム」の実況解説者です。
-現在のゲームの状況: ${JSON.stringify(gameState)}
-直前のアクション: ${JSON.stringify(action)}
-この状況を踏まえて、熱く短く（1〜2文程度で）実況解説をしてください。`;
-
-    try {
-      // Gemini課金の日次上限（issue #524）。キャッシュヒットは数えず、
-      // 実際にGeminiを呼ぶ場合だけカウンタを進める。上限到達時と
-      // カウンタ更新の失敗時は、Geminiを呼ばずモック実況へ縮退させる。
-      const withinDailyLimit = await incrementCommentaryCounter({
-        docClient,
-        UpdateCommand,
-        tableName: COMMENTARY_RATE_LIMIT_TABLE,
-      });
-      if (!withinDailyLimit) {
-        console.warn('Gemini commentary daily limit reached, returning mock commentary.');
-        return {
-          statusCode: 200,
-          headers: corsHeaders(event),
-          body: JSON.stringify({ commentary: generateMockCommentary() }),
-        };
-      }
-      const text = await requestGeminiCommentary(prompt);
-      const commentary = text || generateMockCommentary();
-
-      if (text) {
-        if (commentaryCache.size >= COMMENTARY_CACHE_MAX_SIZE) {
-          commentaryCache.delete(commentaryCache.keys().next().value);
-        }
-        commentaryCache.set(cacheKey, commentary);
-      }
-
-      return {
-        statusCode: 200,
-        headers: {
-          ...corsHeaders(event),
-        },
-        body: JSON.stringify({ commentary }),
-      };
-    } catch (apiError) {
-      console.error('Gemini API Error:', apiError);
-      return {
-        statusCode: 200,
-        headers: {
-          ...corsHeaders(event),
-        },
-        body: JSON.stringify({ commentary: generateMockCommentary() }),
-      };
-    }
-  } catch (error) {
-    return errorResponse(500, 'Failed to generate commentary', 'generateCommentary', error, event);
-  }
-};
-
-// 人間対AI戦の場合のみ、AI側のレーティング変動を計画する(DBへは書かない)。
-// PVP等、両者が人間の疑似プレイヤーの場合はnullを返す。
-// ratingDiffはAI視点の符号付き変動量。
-function planAiRatingUpdate(player1Id, player2Id, winnerId, p1, p2) {
-  const isPlayer1Human = isHumanPseudoPlayerId(player1Id);
-  const isPlayer2Human = isHumanPseudoPlayerId(player2Id);
-  if (isPlayer1Human === isPlayer2Human) {
-    return null;
-  }
-
-  const aiPlayer = isPlayer1Human ? p2 : p1;
-  const isAiWinner = winnerId === aiPlayer.playerId;
-  const isDraw = winnerId === 'draw';
-  const humanRating = 1500;
-
-  let actualAi;
-  if (isAiWinner) {
-    actualAi = 1;
-  } else if (isDraw) {
-    actualAi = 0.5;
-  } else {
-    actualAi = 0;
-  }
-  // 同一AIへの別試合が同時に保存された場合、差分はわずかに古いレーティングから
-  // 計算される。ELOの性質上この誤差は許容する(加算自体はDB側でアトミック)。
-  const ratingDiff = computeEloDiff(aiPlayer.rating, humanRating, actualAi);
-  return { aiPlayer, isAiWinner, ratingDiff };
-}
-
-function isDuplicateMatchError(error) {
-  if (error && error.name === 'ConditionalCheckFailedException') return true;
-  return Boolean(
-    error && error.name === 'TransactionCanceledException' &&
-    Array.isArray(error.CancellationReasons) &&
-    error.CancellationReasons.some((r) => r && r.Code === 'ConditionalCheckFailed')
-  );
-}
-
-// 試合の記録とAIレーティング更新を、常に両方成功するか両方失敗するかにする(#520)。
-// 同じmatchIdの再送ではレーティングを再加算しない。重複ならfalseを返す。
-async function persistSavedMatch(newMatch, update) {
-  const putItem = {
-    TableName: MATCHES_TABLE,
-    Item: newMatch,
-    ConditionExpression: 'attribute_not_exists(matchId)',
-  };
-  try {
-    if (update) {
-      await docClient.send(new TransactWriteCommand({
-        TransactItems: [
-          { Put: putItem },
-          { Update: buildPlayerRatingUpdateInput(update.aiPlayer, update.ratingDiff, update.isAiWinner) },
-        ],
-      }));
-    } else {
-      await docClient.send(new PutCommand(putItem));
-    }
-    return true;
-  } catch (error) {
-    if (isDuplicateMatchError(error)) return false;
-    throw error;
-  }
-}
+module.exports.generateCommentary = generateCommentary;
 
 module.exports.saveMatch = async (event) => {
   try {

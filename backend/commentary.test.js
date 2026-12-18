@@ -21,7 +21,7 @@ const handlerPath = requireFromHere.resolve('./handler.js');
 delete Module._cache[handlerPath];
 // repository.js・matchSimulation.jsもdynamoClient.jsをrequireするため、
 // 本物のdynamoClient.js付きでキャッシュされていた場合は合わせて消す（issue #528）
-for (const name of ['./repository.js', './matchSimulation.js']) {
+for (const name of ['./repository.js', './matchSimulation.js', './commentaryHandler.js', './matchPersistence.js']) {
   delete Module._cache[requireFromHere.resolve(name)];
 }
 const { generateCommentary } = requireFromHere('./handler.js');
