@@ -13,6 +13,29 @@ import {
   getNashMove,
 } from './nash.js';
 
+
+// 統計的テストの乱数を固定するための決定的な疑似乱数（mulberry32）。
+// 条件ごとに同じ乱数列を使うことで、標本誤差ではなく条件間の差だけを比較する
+const seededRandom = (seed) => {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const withSeededRandom = (seed, fn) => {
+  const randomSpy = vi.spyOn(Math, 'random').mockImplementation(seededRandom(seed));
+  try {
+    return fn();
+  } finally {
+    randomSpy.mockRestore();
+  }
+};
+
 describe('fictitiousPlay', () => {
   it('should return setProb, chooseProb and gameValue', () => {
     const chairs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -593,12 +616,19 @@ describe('getNashMove considers shock cost (issue #166)', () => {
     const highValueCountsLowOpponentScore = { count: 0 };
     const highValueCountsHighOpponentScore = { count: 0 };
 
-    for (let i = 0; i < trials; i++) {
-      const lowScoreResult = getNashMove('ai-nash', 'set', chairs, { opponentScore: 0 });
-      const highScoreResult = getNashMove('ai-nash', 'set', chairs, { opponentScore: 35 });
-      if (lowScoreResult.setChairs[0] >= 9) highValueCountsLowOpponentScore.count++;
-      if (highScoreResult.setChairs[0] >= 9) highValueCountsHighOpponentScore.count++;
-    }
+    // 乱数を固定しないとdiffが閾値20を偶然下回ってCIが落ちるため、
+    // 条件ごとに同じ乱数列を使って差だけを決定的に比較する
+    const countHighValue = (opponentScore) =>
+      withSeededRandom(42, () => {
+        let count = 0;
+        for (let i = 0; i < trials; i++) {
+          const result = getNashMove('ai-nash', 'set', chairs, { opponentScore });
+          if (result.setChairs[0] >= 9) count++;
+        }
+        return count;
+      });
+    highValueCountsLowOpponentScore.count = countHighValue(0);
+    highValueCountsHighOpponentScore.count = countHighValue(35);
 
     // 相手のスコアが高いほど、価値denialより「相手を確実に感電させる価値」の
     // 比重が増すため、必ずしも高得点椅子(9以上)ばかりを狙わなくなる
@@ -742,19 +772,8 @@ describe('getNashMove reflects observed opponent tendencies (opponentHistory, is
     // 標本誤差が重なり、fewObservations > baselineが偶然崩れてCIが落ちる
     // （実際に264回対264回で失敗した）。各条件で同じ乱数列を使うことで、
     // 条件間の差だけを決定的に比較する
-    const seededRandom = (seed) => {
-      let state = seed >>> 0;
-      return () => {
-        state = (state + 0x6d2b79f5) >>> 0;
-        let t = state;
-        t = Math.imul(t ^ (t >>> 15), t | 1);
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-      };
-    };
-    const countHighTarget = (chooserActions) => {
-      const randomSpy = vi.spyOn(Math, 'random').mockImplementation(seededRandom(42));
-      try {
+    const countHighTarget = (chooserActions) =>
+      withSeededRandom(42, () => {
         let count = 0;
         for (let i = 0; i < trials; i++) {
           const opponentHistory = chooserActions ? { chooserActions } : undefined;
@@ -762,10 +781,7 @@ describe('getNashMove reflects observed opponent tendencies (opponentHistory, is
           if (result.setChairs[0] >= 10) count++;
         }
         return count;
-      } finally {
-        randomSpy.mockRestore();
-      }
-    };
+      });
 
     const makeBiasedHistory = (n) =>
       Array.from({ length: n }, () => ({ chosenChair: 11, availableChairs: chairs }));
@@ -812,6 +828,8 @@ describe('getNashMove reflects observed opponent tendencies (opponentHistory, is
     let biasedCount = 0;
     let unbiasedCount = 0;
 
+    // 乱数を固定しないと標本誤差で閾値を偶然超えてCIが落ちるため固定する
+    withSeededRandom(42, () => {
     for (let i = 0; i < trials; i++) {
       const biasedResult = getNashMove('ai-nash', 'set', chairs, {
         opponentHistory: { chooserActions: Array.from({ length: 6 }, () => ({ chosenChair: 11, availableChairs: chairs })) },
@@ -829,6 +847,7 @@ describe('getNashMove reflects observed opponent tendencies (opponentHistory, is
       const unbiasedResult = getNashMove('ai-nash', 'set', chairs, { opponentHistory: { chooserActions: unbiasedActions } });
       if (unbiasedResult.setChairs[0] >= 10) unbiasedCount++;
     }
+    });
 
     // 一貫して偏った履歴は明確に標的化するが、偏りの無い履歴は(平均すれば)標的化しない
     expect(biasedCount / trials).toBeGreaterThan(0.9);
