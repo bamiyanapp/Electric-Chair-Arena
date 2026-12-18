@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { GAME_RULES } from './rules.js';
 import {
   fictitiousPlay,
@@ -738,14 +738,33 @@ describe('getNashMove reflects observed opponent tendencies (opponentHistory, is
 
   it('setter increasingly targets a chair the opponent (chooser) has consistently favored, as more observations accumulate', () => {
     const trials = 400;
+    // 乱数を固定しないと、観測1件分の効果（期待値で約+30回/400回）に対して
+    // 標本誤差が重なり、fewObservations > baselineが偶然崩れてCIが落ちる
+    // （実際に264回対264回で失敗した）。各条件で同じ乱数列を使うことで、
+    // 条件間の差だけを決定的に比較する
+    const seededRandom = (seed) => {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = state;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
     const countHighTarget = (chooserActions) => {
-      let count = 0;
-      for (let i = 0; i < trials; i++) {
-        const opponentHistory = chooserActions ? { chooserActions } : undefined;
-        const result = getNashMove('ai-nash', 'set', chairs, opponentHistory ? { opponentHistory } : {});
-        if (result.setChairs[0] >= 10) count++;
+      const randomSpy = vi.spyOn(Math, 'random').mockImplementation(seededRandom(42));
+      try {
+        let count = 0;
+        for (let i = 0; i < trials; i++) {
+          const opponentHistory = chooserActions ? { chooserActions } : undefined;
+          const result = getNashMove('ai-nash', 'set', chairs, opponentHistory ? { opponentHistory } : {});
+          if (result.setChairs[0] >= 10) count++;
+        }
+        return count;
+      } finally {
+        randomSpy.mockRestore();
       }
-      return count;
     };
 
     const makeBiasedHistory = (n) =>
