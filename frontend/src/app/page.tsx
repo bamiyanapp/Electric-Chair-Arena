@@ -15,13 +15,13 @@ import {
 } from '@/lib/api';
 import { prependMatch } from '@/lib/matchHistory';
 import { useSyncedView, type ViewName } from '@/hooks/useSyncedView';
+import { useSound } from '@/hooks/useSound';
+import { useActiveMatchPersistence } from '@/hooks/useActiveMatchPersistence';
 import type { Player, GameLog, MatchResult, MatchRecord } from '@/game/types';
 import { applyTurn, buildOpponentHistory, getCurrentRemainingChairs, resolveWinner } from '@/game/engine';
 import {
-  ACTIVE_MATCH_STORAGE_KEY,
   LEGACY_MOCK_MATCH_ID,
   MATCHES_STORAGE_KEY,
-  isValidMatchResult,
   parseStoredMatches,
 } from '@/game/storage';
 
@@ -42,10 +42,6 @@ const RULE_DESCRIPTIONS = [
   `電流が仕掛けられた椅子を選んでしまうと感電し、スコアが0にリセットされます。${GAME_RULES.MAX_SHOCKS}回感電すると敗北です。`,
   `残り椅子が${GAME_RULES.MIN_CHAIRS_TO_END}脚になった時点で試合終了。得点が高い方が勝ち、同点なら感電回数が少ない方が勝ち、それも同じなら引き分けです。`,
 ];
-
-// 効果音のミュート設定を保存するキーと、既定の再生音量。
-const MUTE_STORAGE_KEY = 'electric_chair_muted';
-const DEFAULT_SOUND_VOLUME = 0.5;
 
 // 対戦相手選択・プレイヤー一覧でAIの性格・戦略を一言で伝えるための説明文。
 const AI_DESCRIPTIONS: Record<string, string> = {
@@ -1133,32 +1129,11 @@ export function HomeContent() {
   const [error, setError] = useState('');
   
   const [matchResult, setMatchResult] = useState<MatchResult | null>(null);
-  // リロード等で失われた進行中の試合をsessionStorageから復元できる場合に保持する
-  const [resumableMatch, setResumableMatch] = useState<MatchResult | null>(null);
+  const { resumableMatch, consumeResumableMatch, discardResumableMatch } =
+    useActiveMatchPersistence(matchResult);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
-
-  // マウント時に一度だけ、保存済みのミュート設定を復元する
-  useEffect(() => {
-    try {
-      setIsMuted(localStorage.getItem(MUTE_STORAGE_KEY) === 'true');
-    } catch (e) {
-      console.warn('Failed to read mute setting from local storage', e);
-    }
-  }, []);
-
-  const handleToggleMute = () => {
-    setIsMuted(prev => {
-      const next = !prev;
-      try {
-        localStorage.setItem(MUTE_STORAGE_KEY, String(next));
-      } catch (e) {
-        console.warn('Failed to persist mute setting to local storage', e);
-      }
-      return next;
-    });
-  };
+  const { isMuted, toggleMute: handleToggleMute, playSound } = useSound();
 
   // 人間対AIモードでの演出管理ステート
   const [gameStep, setGameStep] = useState<GameStep>('IDLE');
@@ -1178,26 +1153,6 @@ export function HomeContent() {
   const [aiRatingChange, setAiRatingChange] = useState<{ before: number; diff: number } | null>(null);
 
   const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-  // 同じ効果音を毎回`new Audio()`し直すと再生のたびに要素を生成・破棄することになるため、
-  // srcごとにHTMLAudioElementを使い回す。連続再生時に頭出しできるようcurrentTimeをリセットする。
-  const audioPoolRef = React.useRef<Map<string, HTMLAudioElement>>(new Map());
-
-  const playSound = (src: string) => {
-    if (isMuted) return;
-    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
-      const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
-      const url = `${basePath}${src}`;
-      let audio = audioPoolRef.current.get(url);
-      if (!audio) {
-        audio = new Audio(url);
-        audio.volume = DEFAULT_SOUND_VOLUME;
-        audioPoolRef.current.set(url, audio);
-      }
-      audio.currentTime = 0;
-      audio.play().catch(err => console.warn('Audio play failed:', err));
-    }
-  };
 
   // fetchCommentaryの呼び出しごとに発行するトークン。応答が返ってきた時点で
   // 最新の呼び出しでなければ(=次のターンが既に始まっていれば)、古い応答で
@@ -1372,44 +1327,6 @@ export function HomeContent() {
 
   const isGameActive = computeIsGameActive(currentView, matchResult);
 
-  // 復帰確認待ち(resumableMatchの提示中〜ユーザーが選択するまで)の間、直後にマウントする
-  // 保存用effectがsessionStorageを上書き/削除してしまわないようにするガード。
-  // 同一コミット内ではstateの更新がまだ他のeffectのクロージャに反映されないため、
-  // stateではなくrefで同期的に共有する。
-  const pendingResumeRef = React.useRef(false);
-
-  // マウント時に一度だけ、前回リロード等で失われた進行中の試合が無いか確認する
-  useEffect(() => {
-    try {
-      const saved = sessionStorage.getItem(ACTIVE_MATCH_STORAGE_KEY);
-      if (saved) {
-        const parsed: unknown = JSON.parse(saved);
-        if (isValidMatchResult(parsed) && !parsed.winner) {
-          pendingResumeRef.current = true;
-          setResumableMatch(parsed);
-        } else {
-          sessionStorage.removeItem(ACTIVE_MATCH_STORAGE_KEY);
-        }
-      }
-    } catch (e) {
-      console.warn('Failed to restore active match from session storage', e);
-    }
-  }, []);
-
-  // 試合が進行中の間だけsessionStorageへ保存し、決着後や試合開始前はクリアする
-  useEffect(() => {
-    if (pendingResumeRef.current) return;
-    try {
-      if (matchResult && !matchResult.winner) {
-        sessionStorage.setItem(ACTIVE_MATCH_STORAGE_KEY, JSON.stringify(matchResult));
-      } else {
-        sessionStorage.removeItem(ACTIVE_MATCH_STORAGE_KEY);
-      }
-    } catch (e) {
-      console.warn('Failed to persist active match to session storage', e);
-    }
-  }, [matchResult]);
-
   // 対戦画面を表示中はタブを閉じる/リロードする操作にブラウザ標準の離脱警告を出す
   useEffect(() => {
     if (!isGameActive) return;
@@ -1443,12 +1360,12 @@ export function HomeContent() {
   };
 
   const handleResumeMatch = () => {
-    if (!resumableMatch) return;
-    pendingResumeRef.current = false;
-    setMatchResult(resumableMatch);
-    setCurrentView(resumableMatch.mode === 'pvp' ? 'PVP_GAME' : 'GAME');
-    if (resumableMatch.mode === 'pvp') {
-      const turn = resumableMatch.logs.length + 1;
+    const resumedMatch = consumeResumableMatch();
+    if (!resumedMatch) return;
+    setMatchResult(resumedMatch);
+    setCurrentView(resumedMatch.mode === 'pvp' ? 'PVP_GAME' : 'GAME');
+    if (resumedMatch.mode === 'pvp') {
+      const turn = resumedMatch.logs.length + 1;
       const isP1Setter = turn % 2 !== 0;
       setPvpStage('LOBBY_START');
       setPvpStatusMessage(`${isP1Setter ? 'プレイヤー1' : 'プレイヤー2'}が電流を仕掛ける番です。`);
@@ -1460,18 +1377,9 @@ export function HomeContent() {
     setShockedChair(null);
     setTempNextState(null);
     setCommentary('');
-    setResumableMatch(null);
   };
 
-  const handleDiscardResumableMatch = () => {
-    pendingResumeRef.current = false;
-    try {
-      sessionStorage.removeItem(ACTIVE_MATCH_STORAGE_KEY);
-    } catch (e) {
-      console.warn('Failed to clear active match from session storage', e);
-    }
-    setResumableMatch(null);
-  };
+  const handleDiscardResumableMatch = discardResumableMatch;
 
   const handleStartPvp = () => {
     setLoading(true);
