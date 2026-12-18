@@ -130,6 +130,11 @@ Module._cache[dynamoClientPath] = fakeDynamoClientModule;
 // Node独自の別キャッシュ(Module._cacheの削除では無効化されない)を持つため、
 // ここでは意図的にrequireFromHere(CJSのrequire)を使う。
 delete Module._cache[handlerPath];
+// repository.js・matchSimulation.jsもdynamoClient.jsをrequireするため、
+// 本物のdynamoClient.js付きでキャッシュされていた場合は合わせて消す（issue #528）
+for (const name of ['./repository.js', './matchSimulation.js']) {
+  delete Module._cache[requireFromHere.resolve(name)];
+}
 
 const { getPlayers, startMatch, getMatchResult, getLeaderboard, getMatches, saveMatch, generateCommentary, getAiMove, reportClientError } = requireFromHere('./handler.js');
 
