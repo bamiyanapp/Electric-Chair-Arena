@@ -23,7 +23,7 @@ export default [
   },
   {
     files: ["handler.js"],
-    rules: { "max-lines": ["error", { max: 900, skipBlankLines: true, skipComments: true }] },
+    rules: { "max-lines": ["error", { max: 750, skipBlankLines: true, skipComments: true }] },
   },
   {
     files: ["nash.js"],
@@ -41,7 +41,7 @@ export default [
     // AIプレイヤーの確率的な意思決定（椅子の選択・fictitious play等）と、
     // エラー応答の相関用requestId生成（http.js）でMath.random()を使用する。
     // セキュリティ非依存のためsonarjs/pseudo-random（S2245）は対象外とする
-    files: ["handler.js", "nash.js", "http.js"],
+    files: ["handler.js", "nash.js", "http.js", "aiStrategy.js"],
     rules: {
       "sonarjs/pseudo-random": "off",
     },

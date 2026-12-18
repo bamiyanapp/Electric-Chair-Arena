@@ -34,6 +34,7 @@ describe('serverless.yml package.patterns', () => {
       'matchValidation.js',
       'geminiCommentary.js',
       'http.js',
+      'aiStrategy.js',
     ]) {
       expect(yml).not.toContain(`'!${file}'`);
     }
