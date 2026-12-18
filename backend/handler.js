@@ -1,10 +1,9 @@
 'use strict';
 
 const { randomUUID } = require('crypto');
-const { GAME_RULES } = require('./rules.js');
 const { buildClientErrorLogPayload } = require('./clientErrorReporting.js');
 const { corsHeaders, errorResponse } = require('./http.js');
-const { validateSaveMatchRequest } = require('./matchValidation.js');
+const { validateSaveMatchRequest, validateAiMoveRequest } = require('./matchValidation.js');
 const { computeAiMove } = require('./aiStrategy.js');
 const {
   isHumanPseudoPlayerId,
@@ -18,8 +17,7 @@ const {
 const { generateCommentary } = require('./commentaryHandler.js');
 const { planAiRatingUpdate, persistSavedMatch } = require('./matchPersistence.js');
 const {
-  playStartMatchTurn,
-  resolveStartMatchWinner,
+  runStartMatchSimulation,
   applyStartMatchRatingUpdates,
 } = require('./matchSimulation.js');
 
@@ -53,83 +51,17 @@ module.exports.getLeaderboard = async (event) => {
   };
 };
 
-// opponentHistory.setterActions/chooserActionsの各要素
-// { chosenChair: number, availableChairs: number[] } の形式を検証する
-// (issue #167)。availableChairsはchosenChairを実際に選んだ時点での選択肢
-// (残り椅子)であり、chosenChairを含む有効な椅子番号の配列でなければならない。
-function isValidOpponentAction(action, isValidChairNumber) {
-  if (!action || typeof action !== 'object') return false;
-  const { chosenChair, availableChairs } = action;
-  return (
-    isValidChairNumber(chosenChair) &&
-    Array.isArray(availableChairs) &&
-    availableChairs.length > 0 &&
-    availableChairs.every(isValidChairNumber) &&
-    availableChairs.includes(chosenChair)
-  );
-}
-
-// opponentHistory自体は任意項目。省略時はcomputeAiMove側で観測無し(0件)として
-// 扱われ、従来通りの均衡プレイにフォールバックする。指定された場合のみ、
-// setterActions/chooserActions(いずれも任意)の形式を検証する。1試合の
-// ターン数はGAME_RULES.TOTAL_CHAIRSを超えないため、それぞれの配列長も
-// 同じ上限で制限する。
-function isValidOpponentHistory(opponentHistory, isValidChairNumber) {
-  if (opponentHistory === undefined) return true;
-  if (!opponentHistory || typeof opponentHistory !== 'object' || Array.isArray(opponentHistory)) return false;
-  const { setterActions, chooserActions } = opponentHistory;
-  const isValidActionList = (actions) =>
-    actions === undefined || (
-      Array.isArray(actions) &&
-      actions.length <= GAME_RULES.TOTAL_CHAIRS &&
-      actions.every((a) => isValidOpponentAction(a, isValidChairNumber))
-    );
-  return isValidActionList(setterActions) && isValidActionList(chooserActions);
-}
-
 module.exports.getAiMove = async (event) => {
   try {
     const body = event.body ? JSON.parse(event.body) : {};
     const { aiPlayerId, role, remainingChairs, selfScore, opponentScore, selfShocks, opponentShocks, opponentHistory } = body;
 
-    if (!aiPlayerId || !role || !remainingChairs) {
+    const validationError = validateAiMoveRequest(body);
+    if (validationError) {
       return {
         statusCode: 400,
         headers: corsHeaders(event),
-        body: JSON.stringify({ error: 'Missing parameters' }),
-      };
-    }
-
-    const isValidChairNumber = (c) => Number.isInteger(c) && c >= 1 && c <= GAME_RULES.TOTAL_CHAIRS;
-    const isValidRemainingChairs = Array.isArray(remainingChairs) &&
-      remainingChairs.length > 0 &&
-      remainingChairs.every(isValidChairNumber);
-
-    if (!isValidRemainingChairs || (role !== 'set' && role !== 'choose')) {
-      return {
-        statusCode: 400,
-        headers: corsHeaders(event),
-        body: JSON.stringify({ error: 'remainingChairs must be a non-empty array of valid chair numbers, and role must be "set" or "choose"' }),
-      };
-    }
-
-    // 対局状態(スコア・感電回数)は任意項目。省略した呼び出し元に対しては
-    // 従来通り状態非依存のロジックにフォールバックする(computeAiMove側の
-    // デフォルト値による)ため、ここでは指定された場合のみ形式を検証する。
-    const isValidOptionalNonNegativeInt = (v) => v === undefined || (Number.isInteger(v) && v >= 0);
-    if (![selfScore, opponentScore, selfShocks, opponentShocks].every(isValidOptionalNonNegativeInt)) {
-      return {
-        statusCode: 400,
-        headers: corsHeaders(event),
-        body: JSON.stringify({ error: 'selfScore/opponentScore/selfShocks/opponentShocks must be non-negative integers if provided' }),
-      };
-    }
-
-    if (!isValidOpponentHistory(opponentHistory, isValidChairNumber)) {
-      return {
-        statusCode: 400,
-        headers: corsHeaders(event),
-        body: JSON.stringify({ error: 'opponentHistory must contain setterActions/chooserActions arrays of { chosenChair, availableChairs } if provided' }),
+        body: JSON.stringify({ error: validationError }),
       };
     }
 
@@ -224,27 +156,7 @@ module.exports.startMatch = async (event) => {
       };
     }
 
-    // ゲーム状態初期化
-    let remainingChairs = Array.from({ length: GAME_RULES.TOTAL_CHAIRS }, (_, i) => i + 1);
-    const scores = { p1: 0, p2: 0 };
-    const shocks = { p1: 0, p2: 0 };
-    const logs = [];
-    let turn = 1;
-
-    // ゲーム終了判定ヘルパー
-    const isOver = () => {
-      if (scores.p1 >= GAME_RULES.WINNING_SCORE || scores.p2 >= GAME_RULES.WINNING_SCORE) return true;
-      if (shocks.p1 >= GAME_RULES.MAX_SHOCKS || shocks.p2 >= GAME_RULES.MAX_SHOCKS) return true;
-      if (remainingChairs.length <= GAME_RULES.MIN_CHAIRS_TO_END) return true;
-      return false;
-    };
-
-    while (!isOver()) {
-      remainingChairs = playStartMatchTurn(turn, p1, p2, remainingChairs, scores, shocks, logs);
-      turn++;
-    }
-
-    const winnerId = resolveStartMatchWinner(p1, p2, scores, shocks);
+    const { scores, shocks, logs, winnerId } = runStartMatchSimulation(p1, p2);
     const { winner, ratingDiff } = await applyStartMatchRatingUpdates(winnerId, p1, p2);
 
     const matchId = `match-${randomUUID()}`;

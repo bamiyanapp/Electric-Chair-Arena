@@ -41,3 +41,21 @@ describe('repositoryの純粋関数', () => {
     expect(makeHumanPseudoPlayer('p1')).toMatchObject({ playerId: 'p1', rating: 1500 });
   });
 });
+
+const { runStartMatchSimulation } = requireFromHere('./matchSimulation.js');
+
+describe('runStartMatchSimulation (issue #528)', () => {
+  it('自己対戦を最後まで進め、勝者とログを返す', () => {
+    const p1 = { playerId: 'ai-random', name: 'ランダム' };
+    const p2 = { playerId: 'ai-random', name: 'ランダム2' };
+    const { scores, shocks, logs, winnerId } = runStartMatchSimulation(p1, p2);
+    expect(logs.length).toBeGreaterThan(0);
+    expect(['ai-random', 'draw']).toContain(winnerId);
+    expect(scores.p1).toBeGreaterThanOrEqual(0);
+    expect(scores.p2).toBeGreaterThanOrEqual(0);
+    expect(shocks.p1).toBeLessThanOrEqual(3);
+    expect(shocks.p2).toBeLessThanOrEqual(3);
+    // 各ターンのログは残り椅子を1脚ずつ減らす
+    expect(logs[logs.length - 1].remainingChairs).toHaveLength(12 - logs.length);
+  });
+});
