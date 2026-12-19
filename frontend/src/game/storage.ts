@@ -11,15 +11,33 @@ export const ACTIVE_MATCH_STORAGE_KEY = 'electric_chair_active_match';
 // 実在の試合ではないため、読み込み時に除外する。
 export const LEGACY_MOCK_MATCH_ID = 'match-1718970000000';
 
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value);
+
+// scores・shocksはp1だけでは足りない。p2が欠けたまま復帰すると、
+// 残り点数の表示や勝敗判定がNaN・undefinedとの比較になる。
+function isValidScorePair(value: unknown): value is { p1: number; p2: number } {
+  if (!value || typeof value !== 'object') return false;
+  const pair = value as Record<string, unknown>;
+  return isFiniteNumber(pair.p1) && isFiniteNumber(pair.p2);
+}
+
+const isOptionalScorePair = (value: unknown): boolean =>
+  value === undefined || isValidScorePair(value);
+
 export function isValidGameLog(value: unknown): value is GameLog {
   if (!value || typeof value !== 'object') return false;
   const log = value as Record<string, unknown>;
   return (
-    typeof log.turn === 'number' &&
+    isFiniteNumber(log.turn) &&
     typeof log.isHumanSetter === 'boolean' &&
-    typeof log.chosenChair === 'number' &&
+    isFiniteNumber(log.chosenChair) &&
     typeof log.isShocked === 'boolean' &&
-    Array.isArray(log.remainingChairs)
+    Array.isArray(log.remainingChairs) &&
+    log.remainingChairs.every(isFiniteNumber) &&
+    isOptionalScorePair(log.scores) &&
+    isOptionalScorePair(log.shocks) &&
+    (log.reasoning === undefined || typeof log.reasoning === 'string')
   );
 }
 
@@ -33,10 +51,12 @@ export function isValidMatchRecord(value: unknown): value is MatchRecord {
     typeof record.player1Id === 'string' &&
     typeof record.player2Id === 'string' &&
     typeof record.winnerId === 'string' &&
-    typeof record.ratingDiff === 'number' &&
+    isFiniteNumber(record.ratingDiff) &&
     typeof record.createdAt === 'string' &&
     Array.isArray(record.logs) &&
     record.logs.every(isValidGameLog) &&
+    isOptionalScorePair(record.scores) &&
+    isOptionalScorePair(record.shocks) &&
     (record.mode === undefined || record.mode === 'human' || record.mode === 'pvp')
   );
 }
@@ -63,8 +83,9 @@ export function isValidMatchResult(value: unknown): value is MatchResult {
     (m.mode === 'human' || m.mode === 'pvp') &&
     isValidPlayer(m.player1) && isValidPlayer(m.player2) &&
     typeof m.winner === 'string' &&
-    !!m.scores && typeof (m.scores as Record<string, unknown>).p1 === 'number' &&
-    !!m.shocks && typeof (m.shocks as Record<string, unknown>).p1 === 'number' &&
+    isFiniteNumber(m.ratingDiff) &&
+    isValidScorePair(m.scores) &&
+    isValidScorePair(m.shocks) &&
     Array.isArray(m.logs) && m.logs.every(isValidGameLog)
   );
 }
