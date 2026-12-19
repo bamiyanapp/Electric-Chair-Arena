@@ -66,8 +66,9 @@ const initialMatches = [
     player2Id: 'ai-junior',
     winnerId: 'ai-junior',
     ratingDiff: 16,
-    scores: { p1: 15, p2: 40 },
-    shocks: { p1: 1, p2: 0 },
+    // logsの最終ターン（p1が3回目の感電で敗北）と一致させる
+    scores: { p1: 0, p2: 12 },
+    shocks: { p1: 3, p2: 1 },
     logs: [
       {
         turn: 1,
