@@ -119,12 +119,21 @@ export function parseArgs(argv) {
   const options = { baseUrl: null, frontendUrl: null, retries: DEFAULT_RETRIES, retryDelayMs: DEFAULT_RETRY_DELAY_MS };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === '--frontend-url') {
-      options.frontendUrl = argv[++i] ?? null;
-    } else if (arg === '--retries') {
-      options.retries = Number(argv[++i]);
-    } else if (arg === '--retry-delay-ms') {
-      options.retryDelayMs = Number(argv[++i]);
+    if (arg === '--frontend-url' || arg === '--retries' || arg === '--retry-delay-ms') {
+      // 値が無いまま次のオプションや終端が来たら、URL未指定やNaNとして
+      // 曖昧に扱わず、どのオプションに値が無いかを明示する。
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith('--')) {
+        return { error: `${arg} の値が指定されていない` };
+      }
+      i++;
+      if (arg === '--frontend-url') {
+        options.frontendUrl = value;
+      } else if (arg === '--retries') {
+        options.retries = Number(value);
+      } else {
+        options.retryDelayMs = Number(value);
+      }
     } else if (arg.startsWith('--')) {
       return { error: `不明なオプション: ${arg}` };
     } else if (options.baseUrl === null) {
@@ -136,10 +145,13 @@ export function parseArgs(argv) {
   if (!options.baseUrl && !options.frontendUrl) {
     return { error: 'ServiceEndpoint または --frontend-url の指定が必要' };
   }
-  for (const [name, value] of [['--retries', options.retries], ['--retry-delay-ms', options.retryDelayMs]]) {
-    if (!Number.isInteger(value) || value < 0 || (name === '--retries' && value === 0)) {
-      return { error: `${name} は正の整数で指定すること` };
-    }
+  // --retriesは試行回数のため1以上、--retry-delay-msは待たない指定として
+  // 0も許容する。許容範囲とエラーメッセージを一致させる。
+  if (!Number.isInteger(options.retries) || options.retries < 1) {
+    return { error: '--retries は正の整数で指定すること' };
+  }
+  if (!Number.isInteger(options.retryDelayMs) || options.retryDelayMs < 0) {
+    return { error: '--retry-delay-ms は0以上の整数で指定すること' };
   }
   for (const url of [options.baseUrl, options.frontendUrl]) {
     if (url !== null && !/^https?:\/\//.test(url)) {
