@@ -50,7 +50,7 @@ export async function fetchCommentaryText(
     throw new Error(`commentary fetch failed: ${res.status}`);
   }
   const data = await res.json();
-  return typeof data.commentary === 'string' ? data.commentary : '';
+  return typeof data?.commentary === 'string' ? data.commentary : '';
 }
 
 export type AiMove = {
@@ -118,7 +118,8 @@ async function fetchList<T>(path: string, key: string): Promise<(T & { degraded:
   const res = await fetchWithTimeout(`${getApiUrl()}${path}`);
   if (!res.ok) return null;
   const data = await res.json();
-  return { [key]: data[key] || [], degraded: data.degraded === true } as T & {
+  // 一覧でない値が返ると呼び出し側のmap等で落ちるため、空配列へ寄せる（issue #589）
+  return { [key]: Array.isArray(data?.[key]) ? data[key] : [], degraded: data?.degraded === true } as T & {
     degraded: boolean;
   };
 }
@@ -158,7 +159,7 @@ export async function saveMatchRecord(
     if (!parseRatingDiff) return {};
     const data = await res.json();
     const aiRatingDiff = data?.match?.aiRatingDiff;
-    return typeof aiRatingDiff === 'number' ? { aiRatingDiff } : {};
+    return typeof aiRatingDiff === 'number' && Number.isFinite(aiRatingDiff) ? { aiRatingDiff } : {};
   } catch (e) {
     console.warn('Failed to save match result to API', e);
     return null;
