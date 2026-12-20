@@ -95,4 +95,16 @@ describe('lib/api (issue #527 フェーズ2)', () => {
     fetchMock.mockRejectedValueOnce(new Error('offline'));
     await expect(saveMatchRecord(record)).resolves.toBeNull();
   });
+  it('応答の形が崩れていても空・nullへ寄せて落ちない（issue #589）', async () => {
+    const state = { scores: { p1: 0, p2: 0 }, shocks: { p1: 0, p2: 0 }, remainingChairs: [1], winner: '' };
+    const action = { isHumanSetter: true, chosenChair: 1, isShocked: false };
+    fetchMock.mockResolvedValueOnce(okJson(null));
+    await expect(fetchCommentaryText(state, action)).resolves.toBe('');
+
+    fetchMock.mockResolvedValueOnce(okJson({ matches: { matchId: 'm1' }, degraded: 'yes' }));
+    await expect(fetchMatchesData()).resolves.toEqual({ matches: [], degraded: false });
+
+    fetchMock.mockResolvedValueOnce(okJson({ match: { aiRatingDiff: Number.POSITIVE_INFINITY } }));
+    await expect(saveMatchRecord({ matchId: 'm1' } as MatchRecord, true)).resolves.toEqual({});
+  });
 });
