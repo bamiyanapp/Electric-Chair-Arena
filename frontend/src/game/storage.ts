@@ -62,7 +62,14 @@ export function isValidMatchRecord(value: unknown): value is MatchRecord {
 }
 
 export function parseStoredMatches(raw: string): MatchRecord[] {
-  const parsed: unknown = JSON.parse(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // 壊れたJSONで例外にすると、保存時にも新しい試合を保存できなくなる。
+    // 読み捨てて空として扱い、次の保存で上書きできるようにする。
+    return [];
+  }
   if (!Array.isArray(parsed)) return [];
   return parsed.filter(isValidMatchRecord).filter((m) => m.matchId !== LEGACY_MOCK_MATCH_ID);
 }
