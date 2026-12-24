@@ -1,0 +1,16 @@
+name: Claude Repick
+
+# 上限で待機したイシューを、毎時1件ずつ拾い直す。BOT_TOKEN が未登録なら何もしない
+on:
+  schedule:
+    - cron: "17 0-12 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: read
+
+jobs:
+  repick:
+    uses: bamiyanapp/dev-standards/.github/workflows/reusable-claude-repick.yml@v2.251.0
+    secrets:
+      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
