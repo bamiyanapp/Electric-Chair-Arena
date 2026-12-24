@@ -294,6 +294,14 @@ const nextConfig = {
 1. `backend/seed.js` を実行し、既定のAIモデル（`backend/seedData.js` に定義）をDynamoDBへ投入します（既存データは上書きしません）。
 2. 開発環境ではローカルの DynamoDB に対して手動で実行します（`serverless-dynamodb-local` プラグインによるエミュレーション、`sls dynamodb start`）。本番環境（DynamoDB）へは、CDワークフロー（`cd.yml`）のバックエンドデプロイ時に自動で実行されます。
 
+## イシューの自動着手
+
+完了条件を書いたイシューにラベル `ready-for-auto` を付けると、Claudeが着手してPRを作ります。
+
+人の判断が要るときは、ラベル `needs-human` が付きます。イシューのコメントで質問に答えたら、`needs-human` を外し、`ready-for-auto` を付け直してください。
+
+詳しくは、dev-standardsの [`docs/claude-auto-pickup-setup.md`](https://github.com/bamiyanapp/dev-standards/blob/main/docs/claude-auto-pickup-setup.md) を参照してください。
+
 ---
 
 # 将来構想
