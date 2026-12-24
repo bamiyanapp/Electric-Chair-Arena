@@ -38,5 +38,6 @@ jobs:
       mermaid_doc_paths: "docs/architecture.md\nREADME.md"
       enable_text_lint: true
       text_lint_paths: "docs/*.md\nREADME.md"
+      post_merge_workflows: claude-repick.yml
     secrets:
       BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
