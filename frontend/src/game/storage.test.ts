@@ -35,6 +35,9 @@ describe('storage validation (issue #527)', () => {
     ]);
     expect(parseStoredMatches(raw).map((m) => m.matchId)).toEqual(['match-1']);
     expect(parseStoredMatches('{"not":"an array"}')).toEqual([]);
+    // 壊れたJSONでも例外にせず空として扱い、次の保存で上書きできる
+    expect(parseStoredMatches('{broken json')).toEqual([]);
+    expect(parseStoredMatches('')).toEqual([]);
   });
 
   it('validates game logs, players, and match results', () => {
