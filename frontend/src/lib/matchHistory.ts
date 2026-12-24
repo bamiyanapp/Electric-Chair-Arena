@@ -8,5 +8,9 @@ export function prependMatch<T>(
   record: T,
   max: number = MAX_STORED_MATCHES
 ): T[] {
-  return [record, ...matches].slice(0, max);
+  // 不正な上限（NaN・無限大・負数）では履歴を全消し・末尾切り落としに
+  // ならないよう既定の上限へ寄せ、小数は切り捨てる。
+  const limit =
+    Number.isFinite(max) && max >= 0 ? Math.floor(max) : MAX_STORED_MATCHES;
+  return [record, ...matches].slice(0, limit);
 }
