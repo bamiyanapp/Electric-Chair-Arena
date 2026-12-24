@@ -1,0 +1,99 @@
+diff --git a/.github/workflows/deploy-github-oidc.yml b/.github/workflows/deploy-github-oidc.yml
+new file mode 100644
+index 0000000..7c15f9c
+--- /dev/null
++++ b/.github/workflows/deploy-github-oidc.yml
+@@ -0,0 +1,93 @@
++name: Deploy GitHub OIDC Role
++run-name: Deploy GitHub OIDC Role
++
++# issue #558。GitHub ActionsがOIDCで引き受けるデプロイ用ロールを作り、引き受けられることを確かめる。
++# ロールを作る前はOIDCで認証できないため、このworkflowだけは、既存の長期アクセスキーを使う。
++# 手順はdev-standards/docs/aws-oidc-deploy-pattern.mdを参照する。
++on:
++  push:
++    branches:
++      - main
++    paths:
++      - "infra/github-oidc/**"
++      - ".github/workflows/deploy-github-oidc.yml"
++  workflow_dispatch: {}
++
++permissions:
++  contents: read
++
++concurrency:
++  group: deploy-github-oidc
++  cancel-in-progress: false
++
++jobs:
++  deploy-role:
++    name: "デプロイ用ロールを作り、OIDCで引き受ける"
++    # ロールは、mainからの実行だけを信頼する
++    if: github.ref == 'refs/heads/main'
++    runs-on: ubuntu-latest
++    permissions:
++      contents: read
++      id-token: write
++    env:
++      AWS_DEFAULT_REGION: ap-northeast-1
++      STACK_NAME: electric-chair-arena-github-deploy-role
++    steps:
++      - name: Checkout
++        uses: actions/checkout@v7
++        with:
++          persist-credentials: false
++      - name: デプロイ用ロールをデプロイする
++        id: role
++        env:
++          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
++          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
++        run: |
++          set -eu
++          aws cloudformation deploy \
++            --template-file infra/github-oidc/deploy-role.yml \
++            --stack-name "$STACK_NAME" \
++            --capabilities CAPABILITY_NAMED_IAM \
++            --no-fail-on-empty-changeset
++          role_arn=$(aws cloudformation describe-stacks \
++            --stack-name "$STACK_NAME" \
++            --query "Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue" \
++            --output text)
++          # ARNはアカウントIDを含むため、ログへ出さない
++          echo "::add-mask::${role_arn}"
++          echo "arn=${role_arn}" >> "$GITHUB_OUTPUT"
++      - name: OIDCでAWSの一時クレデンシャルを取得する
++        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6
++        with:
++          role-to-assume: ${{ steps.role.outputs.arn }}
++          aws-region: ap-northeast-1
++      - name: 引き受けたロールで、スタックを読み取る
++        run: |
++          set -eu
++          arn=$(aws sts get-caller-identity --query Arn --output text)
++          case "$arn" in
++            *:assumed-role/electric-chair-arena-github-deploy/*) ;;
++            *) echo "::error::想定と異なる認証情報です（OIDCのロールではありません）。"; exit 1 ;;
++          esac
++          status=$(aws cloudformation describe-stacks \
++            --stack-name electric-chair-arena-backend-dev \
++            --query 'Stacks[0].StackStatus' --output text)
++          {
++            echo "## OIDCの確認"
++            echo "- 引き受けたロール: electric-chair-arena-github-deploy"
++            echo "- electric-chair-arena-backend-dev の状態: ${status}"
++          } | tee -a "$GITHUB_STEP_SUMMARY"
++      # GITHUB_TOKENには、リポジトリ変数を書く権限が無いため、BOT_TOKENを使う
++      - name: ロールのARNをリポジトリ変数へ書く
++        env:
++          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
++          REPO: ${{ github.repository }}
++          ROLE_ARN: ${{ steps.role.outputs.arn }}
++        run: |
++          set -eu
++          if gh variable set AWS_DEPLOY_ROLE_ARN --repo "$REPO" --body "$ROLE_ARN"; then
++            echo "- リポジトリ変数 AWS_DEPLOY_ROLE_ARN: 更新済み" >> "$GITHUB_STEP_SUMMARY"
++          else
++            echo "::error::リポジトリ変数 AWS_DEPLOY_ROLE_ARN を書けませんでした。Settings → Secrets and variables → Actions → Variables で、手動で登録してください。"
++            exit 1
++          fi
