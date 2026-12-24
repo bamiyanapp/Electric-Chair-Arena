@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { computeAiMove, weightedRandomChoice } from './aiStrategy.js';
+import { GAME_RULES, getNumToSet } from './rules.js';
 
 // issue #528: handler.jsから抽出したAI戦略の回帰テスト。
 const chairs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -26,5 +27,62 @@ describe('aiStrategy (issue #528)', () => {
 
   it('weightedRandomChoiceは合計0以下で一様ランダムにフォールバックする', () => {
     expect([1, 2, 3]).toContain(weightedRandomChoice([1, 2, 3], () => 0));
+  });
+});
+
+// 乱数を固定しないと、通る分岐が実行ごとに変わり、カバレッジがCIの閾値を
+// 上下する（#532のPRのCIで発生）。乱数で分かれる分岐と、対局状態で分かれる
+// 分岐を、決まった入力で1つずつ検証する。
+describe('aiStrategyの分岐（乱数を固定）', () => {
+  const numToSet = getNumToSet(chairs.length);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('ai-okanoのsetは、乱数が0.4を超えると9以上の椅子だけに仕掛ける', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.9);
+    const move = computeAiMove('ai-okano', 'set', chairs);
+    expect(move.setChairs).toHaveLength(numToSet);
+    expect(move.setChairs.every((c) => c >= 9)).toBe(true);
+    expect(move.reasoning).toContain('勝負どころ');
+  });
+
+  it('ai-okanoのsetは、乱数が0.4以下だと残り椅子全体から仕掛ける', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.1);
+    const move = computeAiMove('ai-okano', 'set', chairs);
+    expect(move.setChairs).toHaveLength(numToSet);
+    expect(move.reasoning).toContain('ギャンブラーの直感');
+  });
+
+  it('ai-okanoのchooseは、低い乱数では重みを無視して選ぶ', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const move = computeAiMove('ai-okano', 'choose', chairs);
+    expect(move.chosenChair).toBe(1);
+    expect(move.reasoning).toContain('セオリー無視');
+  });
+
+  it('ai-okanoのchooseは、それ以外では得点の重みで選ぶ', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    const move = computeAiMove('ai-okano', 'choose', chairs);
+    expect(move.chosenChair).toBe(12);
+    expect(move.reasoning).toContain('一気に40点');
+  });
+
+  it('ai-koyabuのsetは、4〜8の椅子が無いとき残り椅子から仕掛ける', () => {
+    const remaining = [1, 2, 12];
+    const move = computeAiMove('ai-koyabu', 'set', remaining);
+    expect(move.setChairs).toHaveLength(getNumToSet(remaining.length));
+    for (const c of move.setChairs) expect(remaining).toContain(c);
+    expect(move.reasoning).toContain('残った選択肢');
+  });
+
+  it('ai-rule-basedのsetは、相手があと1回の感電で敗北するとき仕留めを優先する', () => {
+    const move = computeAiMove('ai-rule-based', 'set', chairs, {
+      opponentShocks: GAME_RULES.MAX_SHOCKS - 1,
+    });
+    expect(move.setChairs).toHaveLength(numToSet);
+    expect(new Set(move.setChairs).size).toBe(numToSet);
+    expect(move.reasoning).toContain('仕留めることを優先');
   });
 });
