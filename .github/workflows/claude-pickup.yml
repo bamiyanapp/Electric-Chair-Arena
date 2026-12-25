@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   pickup:
-    uses: bamiyanapp/dev-standards/.github/workflows/reusable-claude-pickup.yml@v2.261.0
+    uses: bamiyanapp/dev-standards/.github/workflows/reusable-claude-pickup.yml@v2.263.4
     with:
       node_version: "24"
       setup_command: git submodule update --init --depth 1 && npm ci
