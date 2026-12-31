@@ -32,4 +32,35 @@ describe('fetchWithTimeout', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
     await expect(fetchWithTimeout('https://example.com/get-players')).resolves.toBe(response);
   });
+
+  it('呼び出し側のsignalで中断できる（上書きで捨てない）', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init.signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            );
+          })
+      )
+    );
+    const caller = new AbortController();
+    const promise = fetchWithTimeout('https://example.com/ai-move', { signal: caller.signal });
+    const assertion = expect(promise).rejects.toThrow();
+    caller.abort();
+    await assertion;
+  });
+
+  it('不正なタイムアウト値は既定値へ寄せ、即時中断しない', async () => {
+    vi.useFakeTimers();
+    const response = new Response('ok');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+    await expect(
+      fetchWithTimeout('https://example.com/get-players', {}, Number.NaN)
+    ).resolves.toBe(response);
+    await expect(
+      fetchWithTimeout('https://example.com/get-players', {}, 0)
+    ).resolves.toBe(response);
+  });
 });

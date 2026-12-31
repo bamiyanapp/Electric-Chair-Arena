@@ -11,10 +11,24 @@ export async function fetchWithTimeout(
   timeoutMs: number = API_TIMEOUT_MS
 ): Promise<Response> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // 呼び出し側のsignal（画面遷移等による中断）を上書きで捨てない。
+  // どちらか一方の中断でfetchを止める（issue #589の品質強化）。
+  const callerSignal = init.signal;
+  const abortFromCaller = () => controller.abort(callerSignal?.reason);
+  if (callerSignal?.aborted) {
+    abortFromCaller();
+  } else {
+    callerSignal?.addEventListener('abort', abortFromCaller, { once: true });
+  }
+  // 不正なタイムアウト値（NaN・無限大・0以下）は即時中断や無期限待ちに
+  // なるため、既定値へ寄せる
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : API_TIMEOUT_MS;
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', abortFromCaller);
   }
 }
