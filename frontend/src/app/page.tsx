@@ -354,15 +354,19 @@ function Modal({
 
   React.useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
-    if (supportsNativeDialog && dialogRef.current && !dialogRef.current.open) {
-      dialogRef.current.showModal();
+    const dialog = dialogRef.current;
+    if (supportsNativeDialog && dialog && !dialog.open) {
+      dialog.showModal();
     }
-    const container = dialogRef.current || containerRef.current;
+    const container = dialog || containerRef.current;
     const firstFocusable = container?.querySelector<HTMLElement>(
       'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
     );
     (firstFocusable || container)?.focus();
     return () => {
+      // 開いたままだと背面が不活性でフォーカスを戻せない。StrictModeの
+      // 二重実行では、次の実行がダイアログ内の要素を戻り先として記録してしまう。
+      dialog?.close();
       previouslyFocused?.focus?.();
     };
   }, [supportsNativeDialog]);

@@ -1544,9 +1544,8 @@ describe('Home Component', () => {
 
     render(<HomeContent />);
 
-    await waitFor(() => {
-      expect(screen.getByText('前回の試合を再開しますか？')).toBeDefined();
-    });
+    // 復帰確認もdialogロールとして取得できる（issue #531）
+    expect(await screen.findByRole('dialog', { name: '前回の試合を再開しますか？' })).toBeDefined();
 
     fireEvent.click(screen.getByText('破棄する'));
 
@@ -1735,12 +1734,17 @@ describe('Home Component', () => {
   it('closes the rules modal with the Escape key (issue #531)', async () => {
     render(<HomeContent />);
 
-    fireEvent.click(screen.getByRole('button', { name: '📖 ルール説明' }));
+    const openButton = screen.getByRole('button', { name: '📖 ルール説明' });
+    openButton.focus();
+    fireEvent.click(openButton);
     const dialog = await screen.findByRole('dialog', { name: 'ルール説明' });
+    expect(document.activeElement).not.toBe(openButton);
     fireEvent.keyDown(dialog, { key: 'Escape' });
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
+    // Escで閉じた後も、開いたボタンへフォーカスが戻る
+    expect(document.activeElement).toBe(openButton);
   });
 
   it('shows an AI description in the lobby player list and the opponent select', async () => {

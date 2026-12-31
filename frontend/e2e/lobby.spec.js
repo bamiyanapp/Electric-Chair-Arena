@@ -32,6 +32,19 @@ test.describe('ロビー画面', () => {
     await page.getByRole('button', { name: '閉じる' }).first().click();
     await expect(page.getByText(GAME_RULE_TEXT)).toHaveCount(0);
   });
+
+  test('ルール説明モーダルをEscで閉じると、開いたボタンへフォーカスが戻る', async ({ page }) => {
+    await page.goto('./');
+
+    const openButton = page.getByRole('button', { name: /ルール説明/ });
+    const dialog = page.getByRole('dialog', { name: 'ルール説明' });
+    await openButton.click();
+    await expect(dialog).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(openButton).toBeFocused();
+  });
 });
 
 const GAME_RULE_TEXT = /脚の椅子が円形に並んでいます/;

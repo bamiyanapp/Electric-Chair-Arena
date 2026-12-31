@@ -6,10 +6,14 @@
 ## 2. 技術スタック
 - **Frontend**: Next.js (React), TypeScript, Tailwind CSS
 - **Backend**: AWS Lambda, API Gateway
-- **Database**: DynamoDB（`PlayersTable`・`MatchesTable`、`backend/serverless.yml`で定義）。読み取りは`ScanCommand`・`GetCommand`で行い、試合結果とレーティング更新を書き込む。テーブルが空の場合と、取得に失敗した場合は、`backend/seedData.js`の初期データへフォールバックする。取得失敗時は`[OpsError]`ログと応答の`degraded: true`で分かるようにする（issue #522）。
+- **Database**: DynamoDB（`PlayersTable`・`MatchesTable`・`CommentaryRateLimitTable`、`backend/serverless.yml`で定義）。
+  - プレイヤーと試合の読み取りは、`backend/repository.js`が`ScanCommand`・`GetCommand`で行う。試合結果とレーティング更新も書き込む。
+  - テーブルが空の場合と、取得に失敗した場合は、`backend/seedData.js`の初期データへフォールバックする。
+  - 取得失敗時は`[OpsError]`ログを出す。一覧系の応答には`degraded: true`も付ける（issue #522）。
+  - `CommentaryRateLimitTable`は、Gemini実況の日次上限を数えるカウンタである（issue #524）。
 - **Infrastructure**: OSLS (Serverless Framework v3互換)
-- **AI Integration**: Gemini API は対戦の実況テキスト生成（`generateCommentary`）にのみ使用。AI自体の行動決定はLLMを使わない。`backend/handler.js` 内のヒューリスティックロジック（個性付きAI3種・ランダムAI・期待値計算AI）と `backend/nash.js` のナッシュ均衡AIで行う。OpenAI APIは使用していない。
-- **運用監視**: 各APIのLambdaでエラーが発生すると、CloudWatch Alarm（Errorsメトリクス）が発火する。DynamoDB障害を握りつぶしてフォールバックした場合も、`[OpsError]`ログを数えるMetricFilterとAlarmで検知する（issue #522）。いずれもSNS Topic経由で`opsAlert` Lambda（`backend/opsAlertLambda.js`）を起動し、運用監視専用LINE Bot（全プロダクト共通）へ通知する。詳細は`dev-standards/docs/ops-monitoring-pattern.md`を参照する。
+- **AI Integration**: Gemini API は対戦の実況テキスト生成（`generateCommentary`）にのみ使用。AI自体の行動決定はLLMを使わない。`backend/aiStrategy.js` のヒューリスティックロジック（個性付きAI3種・ランダムAI・期待値計算AI）と `backend/nash.js` のナッシュ均衡AIで行う。OpenAI APIは使用していない。
+- **運用監視**: 各APIのLambda（`reportClientError`を除く）でエラーが発生すると、CloudWatch Alarm（Errorsメトリクス）が発火する。DynamoDB障害を握りつぶしてフォールバックした場合も、`[OpsError]`ログを数えるMetricFilterとAlarmで検知する（issue #522）。API Gatewayの5xxもAlarmで検知する（issue #536）。いずれもSNS Topic経由で`opsAlert` Lambda（`backend/opsAlertLambda.js`）を起動し、運用監視専用LINE Bot（全プロダクト共通）へ通知する。詳細は`dev-standards/docs/ops-monitoring-pattern.md`を参照する。
 
 ## 3. コンポーネント構成
 
@@ -36,11 +40,11 @@
 - **getAiMove**:
   - 選択されたAIモデル（個性AI3種、ランダムAI、期待値計算AI、ナッシュ均衡AI）の行動選択ロジックを呼び出し、椅子選択/電流設置の意思決定と寸劇調の理由付きセリフを返す。
 - **generateCommentary**:
-  - Gemini API を呼び出し、対戦の実況テキストを生成する（`GEMINI_API` 未設定時はモック文言を返す）。
+  - Gemini API を呼び出し、対戦の実況テキストを生成する。`GEMINI_API` の未設定時、日次上限の到達時、API呼び出しの失敗時は、モック文言を返す。
 - **reportClientError**:
   - フロントエンドのError Boundaryが捕捉した未処理例外を受け取り、CloudWatch Logsへ記録する。
 - **opsAlert**:
-  - CloudWatch AlarmがSNS経由で起動する運用監視用の関数。各APIのLambdaエラーを運用監視専用LINE Botへ通知する。
+  - CloudWatch AlarmがSNS経由で起動する運用監視用の関数。発火したAlarmの内容を運用監視専用LINE Botへ通知する。
 
 学習パラメータ（重みテーブル）の更新機構は実装されていない。AIの「成長」は対戦結果に応じたELOレーティングの加減算のみ。
 
@@ -49,8 +53,10 @@
   - AIモデルID、モデル名、タイプ（`personality` / `random` / `rule_based` / `nash`）、ELOレーティング、勝利数、対戦数。
 - **Matches**:
   - 対戦ID、プレイヤー（人間 or AI）情報、最終スコア、感電回数、勝者、レーティング差分、詳細なターンログ、作成日時。
+- **CommentaryRateLimit**:
+  - Gemini実況を呼び出した回数の日次カウンタ。TTLで自動削除される。
 
-いずれもDynamoDBテーブル（`PlayersTable`・`MatchesTable`）へ永続化され、複数インスタンス間で共有される。初期データは`backend/seedData.js`に定義し、`backend/seed.js`で投入する。読み取り時にテーブルが空、または取得に失敗した場合は、初期データへフォールバックする。
+PlayersとMatchesは、DynamoDBテーブル（`PlayersTable`・`MatchesTable`）へ永続化され、複数インスタンス間で共有される。初期データは`backend/seedData.js`に定義し、`backend/seed.js`で投入する。読み取り時にテーブルが空、または取得に失敗した場合は、初期データへフォールバックする。属性の詳細は[`db_design.md`](db_design.md)を参照する。
 
 ## 4. インフラ構成図 (イメージ)
 ```mermaid
@@ -58,9 +64,10 @@ graph TD
     User[Human User Browser] --> Frontend[Next.js 静的エクスポート / GitHub Pages]
     Frontend --> APIGateway[Amazon API Gateway]
     APIGateway --> Lambda[AWS Lambda]
-    Lambda --> DynamoDB[(DynamoDB PlayersTable / MatchesTable)]
+    Lambda --> DynamoDB[(DynamoDB Players / Matches / CommentaryRateLimit)]
     Lambda --> LLM[Gemini API（実況生成のみ）]
-    Lambda --> Alarm[CloudWatch Alarm / MetricFilter]
+    Lambda -->|Errors / OpsErrorログ| Alarm[CloudWatch Alarm / MetricFilter]
+    APIGateway -->|5xx| Alarm
     Alarm --> SNS[SNS OpsAlertTopic]
     SNS --> OpsAlert[opsAlert Lambda]
     OpsAlert --> LINE[LINE Bot]
@@ -93,7 +100,7 @@ graph TD
 
 ## 6. データ保護・CORS・監視
 
-- DynamoDBの2テーブルは、ポイントインタイムリカバリと削除保護を有効にしている。スタック削除・置換でも残る設定（`DeletionPolicy: Retain`・`UpdateReplacePolicy: Retain`）にしている（issue #536）。
+- DynamoDBの`PlayersTable`・`MatchesTable`は、ポイントインタイムリカバリと削除保護を有効にしている。スタック削除・置換でも残る設定（`DeletionPolicy: Retain`・`UpdateReplacePolicy: Retain`）にしている（issue #536）。`CommentaryRateLimitTable`は、TTLで消えるカウンタのため対象外である。
 - スタックを作り直す場合、残った同名テーブルがあると作成に失敗する。先に残ったテーブルを削除するか、CloudFormationへインポートしてからデプロイする。削除保護が有効なため、削除前に保護を無効化する。
 - APIのCORSは、本番のGitHub Pages（`https://bamiyanapp.github.io`）とローカル開発（`http://localhost:3000`）だけを許可する。許可一覧は`backend/serverless.yml`の`ALLOWED_ORIGINS`と各エンドポイントの`cors.origins`で管理する。
 - Lambdaのログ保持期間は30日である。API Gatewayの5xxは`ApiGateway5xxAlarm`で検知し、既存の`OpsAlertTopic`へ通知する。
