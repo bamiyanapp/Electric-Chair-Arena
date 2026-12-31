@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { computeAiMove, weightedRandomChoice } from './aiStrategy.js';
-import { GAME_RULES, getNumToSet } from './rules.js';
+import { createRequire } from 'module';
+
+// 他のテスト・handler.jsはaiStrategy.jsをCommonJSとして読み込む。ここだけESMの
+// importで読むと、同じファイルが2つの形で計測され、--no-isolateの全体実行で
+// カバレッジの合算がずれて閾値を割る。読み込み方をそろえる。
+const requireFromHere = createRequire(import.meta.url);
+const { computeAiMove, weightedRandomChoice } = requireFromHere('./aiStrategy.js');
+const { GAME_RULES, getNumToSet } = requireFromHere('./rules.js');
 
 // issue #528: handler.jsから抽出したAI戦略の回帰テスト。
 const chairs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
