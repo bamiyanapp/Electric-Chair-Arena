@@ -53,6 +53,21 @@ Electric Chair Arena は、水曜日のダウンタウンで放送された「�
 
 ※実際の番組ルールを参考にしつつ、Webゲーム向けに調整しています。
 
+## インセプションデッキ
+
+目的・範囲・前提を10の問いで短くまとめる。
+
+1. **我われはなぜここにいるのか**: 「電気イスゲーム」の駆け引きをいつでも遊べる形にし、対戦相手のAIが戦績とともに育っていく様子を楽しむため。
+2. **エレベーターピッチ**: 電気イスゲームを再現したWebゲーム。人間プレイヤーが多彩な特徴を持つAIと対戦し、戦績・行動ログからAIモデルが学習・成長していく。
+3. **パッケージデザイン**: 「座るか、座らせるか」。特徴の違うAI対戦相手と、ELOレーティングによる強さの可視化が目玉。
+4. **やらないことリスト**: 賭け・課金要素は持たない。実在の人物そのものを再現・攻撃する表現もしない（「風AI」として扱う）。
+5. **ご近所さんを探せ**: 利用者は本人と遊びに来た人。開発は本人とAIエージェント、共通基盤はdev-standards。実況生成にGemini APIを使う。
+6. **解決案を描く**: Next.jsのフロントエンド（GitHub Pages）+ API Gateway + Lambda + DynamoDB。勝敗判定はフロントエンドとバックエンドで整合を検証する。
+7. **夜も眠れなくなる問題**: 公開APIの無制限利用によるGemini課金・DynamoDB書き込みの費用（issue #524）、申告ベースの勝敗によるレーティング操作（issue #523）。
+8. **期間を見極める**: 期限は設けず、AIの種類と学習の仕組みを少しずつ増やす。
+9. **トレードオフスライダー**: AIの強さより、駆け引きの面白さと対戦のテンポを優先する。
+10. **何がどれだけ必要か**: 開発はAIエージェントとの対話で進める。Gemini APIとインフラの費用は日次上限で抑える。
+
 ## 基本ルール
 
 * **プレイヤー数**：2名（人間 vs 選択したAIモデル）
@@ -88,14 +103,14 @@ Selected AI ────┘
 
 ```mermaid
 graph TD
-    subgraph "Frontend (Web Client)"
-        I[Next.js + Tailwind CSS]
+    subgraph "Frontend (GitHub Pages)"
+        I[Next.js 静的エクスポート + Tailwind CSS]
     end
 
     subgraph "Backend (Serverless)"
         J[API Gateway] --> K[AWS Lambda];
         K --> L[DynamoDB];
-        K --> M[LLM API GPT/Claude/Gemini];
+        K --> M[Gemini API（実況生成のみ）];
     end
 
     I --> J;
@@ -125,8 +140,8 @@ graph TD
 | <img src="https://cdn.simpleicons.org/nextdotjs/000000" width="20" height="20" /> | **Next.js** | フロントエンドのReactフレームワーク。App Routerを使用。 |
 | <img src="https://cdn.simpleicons.org/react/61DAFB" width="20" height="20" /> | **React** | ユーザーインターフェース構築のためのJavaScriptライブラリ。最新のv19を使用。 |
 | <img src="https://cdn.simpleicons.org/tailwindcss/06B6D4" width="20" height="20" /> | **Tailwind CSS** | ユーティリティファーストのCSSフレームワーク。 |
-| <img src="./docs/resources/aws-icons/Asset-Package_07312025.49d3aab7f9e6131e51ade8f7c6c8b961ee7d3bb1/Architecture-Service-Icons_07312025/Arch_Database/32/Arch_Amazon-DynamoDB_32.svg" width="20" height="20" /> | **DynamoDB** | フルマネージドなNoSQLデータベース。AIモデルの学習データ、戦績、レーティング、対戦履歴を格納。 |
-| <img src="./docs/resources/aws-icons/Asset-Package_07312025.49d3aab7f9e6131e51ade8f7c6c8b961ee7d3bb1/Architecture-Service-Icons_07312025/Arch_Compute/32/Arch_AWS-Lambda_32.svg" width="20" height="20" /> | **AWS Lambda** | サーバーレスなイベント駆動型コンピューティングサービス。ゲームエンジンおよびAI学習エンジンをホスト。 |
+| <img src="./docs/resources/aws-icons/Asset-Package_07312025.49d3aab7f9e6131e51ade8f7c6c8b961ee7d3bb1/Architecture-Service-Icons_07312025/Arch_Database/32/Arch_Amazon-DynamoDB_32.svg" width="20" height="20" /> | **DynamoDB** | フルマネージドなNoSQLデータベース。AIモデルの戦績、レーティング、対戦履歴を格納。 |
+| <img src="./docs/resources/aws-icons/Asset-Package_07312025.49d3aab7f9e6131e51ade8f7c6c8b961ee7d3bb1/Architecture-Service-Icons_07312025/Arch_Compute/32/Arch_AWS-Lambda_32.svg" width="20" height="20" /> | **AWS Lambda** | サーバーレスなイベント駆動型コンピューティングサービス。ゲームエンジンおよびAIの行動決定ロジックをホスト。 |
 | <img src="https://cdn.simpleicons.org/serverless/FD5750" width="20" height="20" /> | **OSLS** | サーバーレスアプリケーションの構成・デプロイを管理するフレームワーク。Serverless Framework v4のライセンス変更を避けるため、v3互換の軽量フォークであるOSLSを採用（[#201](https://github.com/bamiyanapp/Electric-Chair-Arena/issues/201)）。 |
 | <img src="https://cdn.simpleicons.org/vitest/6E9F18" width="20" height="20" /> | **Vitest** | Viteネイティブで高速なユニットテストフレームワーク。 |
 | <img src="https://cdn.simpleicons.org/githubactions/2088FF" width="20" height="20" /> | **GitHub Actions** | CI/CD（継続的インテグレーション/継続的デプロイ）を自動化。 |
@@ -171,12 +186,15 @@ graph TD
 | :--- | :--- | :--- | :--- |
 | getPlayers | `/get-players` | GET | 選択可能なAIモデルの一覧と、現在のレーティング・戦績を取得する。 |
 | getLeaderboard | `/get-leaderboard` | GET | AIモデルの現在のELOレーティングランキング一覧を取得する。 |
-| getAiMove | `/ai-move` | POST | 指定したAIプレイヤーの1手（電流の設置 or 座る椅子の選択）を返す。人間対AI戦・ローカルPVP戦のフロントエンドから毎ターン呼び出される。 |
+| getAiMove | `/ai-move` | POST | 指定したAIプレイヤーの1手（電流の設置 or 座る椅子の選択）を返す。人間対AI戦のフロントエンドから毎ターン呼び出される。 |
 | saveMatch | `/save-match` | POST | 人間対AI戦・ローカルPVP戦の対戦結果とターン履歴を保存する。対AI戦の場合はELOレーティングを更新する。 |
-| getMatches | `/get-matches` | GET | 保存済みの対戦履歴一覧を取得する。 |
+| getMatches | `/get-matches` | GET | 保存済みの対戦履歴一覧を取得する（最新50件）。 |
 | getMatchResult | `/get-match-result` | GET | `matchId` を指定して、特定の対戦結果の詳細を取得する。 |
 | startMatch | `/start-match` | POST | 指定した2プレイヤー（AI同士）の対戦をサーバー側で最初から最後まで一括シミュレートし、結果・全ターンログ・レーティング変動を返す。 |
-| generateCommentary | `/generate-commentary` | POST | Gemini APIを用いて直前のターンの実況コメンタリーを生成する（未設定・失敗時はモック文言にフォールバック）。 |
+| generateCommentary | `/generate-commentary` | POST | Gemini APIを用いて直前のターンの実況コメンタリーを生成する（未設定・日次上限の到達・失敗時はモック文言にフォールバック）。 |
+| reportClientError | `/report-client-error` | POST | フロントエンドで発生した未処理例外を受け取り、CloudWatch Logsへ記録する。 |
+
+このほか、運用監視の通知用に、APIとして公開しない `opsAlert` 関数があります（[システムアーキテクチャ設計](docs/architecture.md)を参照）。
 
 ---
 
@@ -190,7 +208,7 @@ AIモデルを格納するテーブル。レーティングや戦績を保持す
 | playerId | String | Partition Key | プレイヤーの一意識別子 |
 | name | String | - | AIモデル名 |
 | type | String | - | プレイヤータイプ（random, rule_based, personality, nash 等） |
-| rating | Number | - | ELOレーティング（初期値1500） |
+| rating | Number | - | ELOレーティング（初期値はAIごとに `backend/seedData.js` で定義） |
 | winCount | Number | - | 勝利数 |
 | matchCount | Number | - | 対戦数（敗北数は `matchCount - winCount` で算出） |
 | updatedAt | String | - | 更新日時 (ISO8601) |
@@ -208,10 +226,14 @@ AIモデルを格納するテーブル。レーティングや戦績を保持す
 | shocks | Map | - | 最終感電回数 (p1, p2) |
 | winnerId | String | - | 勝利したプレイヤーのID（引き分けは `"draw"`） |
 | ratingDiff | Number | - | この試合によるAIモデルのレーティング変動幅（絶対値） |
+| aiRatingDiff | Number | - | AI側の符号付きレーティング変動量（`saveMatch` で保存した試合のみ） |
 | logs | List/JSON | - | 各ターンの行動、感電有無、思考（Reasoning）の履歴 |
 | createdAt | String | - | 対戦日時 (ISO8601) |
 
 ※ 対戦ログからAIが自動でプレイ傾向を学習・成長する仕組み（`weights` によるパラメーター最適化等）は未実装で、「将来構想」セクションのFeedback Loopとして構想段階です。
+
+#### 3. commentary-rate-limit
+Gemini実況の日次上限を数えるカウンタ用テーブル。TTLで自動削除される。属性は[データベース設計](docs/db_design.md)を参照。
 
 ---
 
@@ -284,7 +306,7 @@ const nextConfig = {
 本システムでは、データの保護と可用性向上のため、以下のバックアップ体制をとっています。
 
 - **DynamoDB Point-in-Time Recovery (PITR)**:
-  - すべてのテーブル（`players`, `matches`）において PITR を有効化しています。
+  - `players` と `matches` の2テーブルで PITR を有効化しています（一時的なカウンタの `commentary-rate-limit` は対象外です）。
   - 過去 35 日間の任意の時点にデータを復旧可能です。
 
 ## AIモデル情報の初期セットアップ
@@ -293,6 +315,14 @@ const nextConfig = {
 
 1. `backend/seed.js` を実行し、既定のAIモデル（`backend/seedData.js` に定義）をDynamoDBへ投入します（既存データは上書きしません）。
 2. 開発環境ではローカルの DynamoDB に対して手動で実行します（`serverless-dynamodb-local` プラグインによるエミュレーション、`sls dynamodb start`）。本番環境（DynamoDB）へは、CDワークフロー（`cd.yml`）のバックエンドデプロイ時に自動で実行されます。
+
+## イシューの自動着手
+
+完了条件を書いたイシューにラベル `ready-for-auto` を付けると、Claudeが着手してPRを作ります。
+
+人の判断が要るときは、ラベル `needs-human` が付きます。イシューのコメントで質問に答えたら、`needs-human` を外し、`ready-for-auto` を付け直してください。
+
+詳しくは、dev-standardsの [`docs/claude-auto-pickup-setup.md`](https://github.com/bamiyanapp/dev-standards/blob/main/docs/claude-auto-pickup-setup.md) を参照してください。
 
 ---
 

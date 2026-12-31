@@ -44,6 +44,34 @@ describe('parseArgs', () => {
     assert.ok(parseArgs(['ftp://example.com']).error);
     assert.ok(parseArgs(['https://example.com', '--unknown']).error);
   });
+
+  it('オプションの値が無い場合は、対象オプション名を示してエラーにする', () => {
+    assert.match(parseArgs(['https://example.com', '--frontend-url']).error, /--frontend-url の値/);
+    assert.match(parseArgs(['https://example.com', '--retries']).error, /--retries の値/);
+    assert.match(
+      parseArgs(['https://example.com', '--retry-delay-ms', '--retries', '3']).error,
+      /--retry-delay-ms の値/
+    );
+  });
+
+  it('retriesは1以上、retry-delay-msは0以上だけを許容する', () => {
+    assert.match(parseArgs(['https://example.com', '--retries', 'abc']).error, /--retries は正の整数/);
+    assert.match(parseArgs(['https://example.com', '--retries', '1.5']).error, /--retries は正の整数/);
+    assert.match(
+      parseArgs(['https://example.com', '--retry-delay-ms', '-1']).error,
+      /--retry-delay-ms は0以上の整数/
+    );
+    const { options, error } = parseArgs([
+      'https://example.com',
+      '--retries',
+      '1',
+      '--retry-delay-ms',
+      '0',
+    ]);
+    assert.equal(error, undefined);
+    assert.equal(options.retries, 1);
+    assert.equal(options.retryDelayMs, 0);
+  });
 });
 
 describe('runSmokeTest', () => {

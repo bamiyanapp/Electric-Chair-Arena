@@ -1,0 +1,39 @@
+diff --git a/.github/workflows/cd.yml b/.github/workflows/cd.yml
+index 1d1f630..03bad4f 100644
+--- a/.github/workflows/cd.yml
++++ b/.github/workflows/cd.yml
+@@ -47,6 +47,10 @@ jobs:
+ 
+   deploy-backend:
+     runs-on: ubuntu-latest
++    # AWSはOIDCで認証する（issue #558）。ここに書かない権限は、すべて無しになる。
++    permissions:
++      contents: read
++      id-token: write
+     env:
+       # serverless.ymlのprovider.environment.GEMINI_APIが${env:GEMINI_API, ''}で
+       # デプロイ時に読み取るため、deploy-serverless複合action内のデプロイ
+@@ -75,14 +79,12 @@ jobs:
+           node-version: '24'
+           deploy-command: npx serverless deploy --verbose
+           workspaces: 'true'
+-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
++          # ここで取得した一時クレデンシャルを、後続のstepも使う。
++          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
++          aws-region: ap-northeast-1
+       - name: serverless info
+         working-directory: backend
+         run: npx serverless info --verbose
+-        env:
+-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+       - name: 🌱 Seed Database
+         working-directory: backend
+         run: node seed.js
+@@ -90,5 +92,3 @@ jobs:
+           # Lambda上と違いCDのstepにはリージョンが自動設定されない（#518）。
+           # backend/serverless.ymlのprovider.regionと同じ値にする。
+           AWS_REGION: ap-northeast-1
+-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}

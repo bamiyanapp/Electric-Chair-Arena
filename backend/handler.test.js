@@ -263,7 +263,8 @@ describe('Backend Handler Specification Tests', () => {
       createdAt: new Date(Date.UTC(2026, 0, 1) + n * 60 * 1000).toISOString(),
     });
     // 60件を3ページに分け、ページ内・ページ間の順序もばらばらにする
-    const all = Array.from({ length: 60 }, (_, i) => makeMatch(i)).reverse();
+    // （37は60と互いに素なので、0〜59が重複なく並び替わる）
+    const all = Array.from({ length: 60 }, (_, i) => makeMatch((i * 37) % 60));
     const pages = [all.slice(0, 20), all.slice(20, 40), all.slice(40)];
     const scanInputs = [];
     dynamoSendMock.mockImplementation((command) => {
@@ -286,9 +287,10 @@ describe('Backend Handler Specification Tests', () => {
     expect(scanInputs).toHaveLength(3);
     expect(scanInputs[1].ExclusiveStartKey).toEqual({ matchId: 'cursor-0' });
     expect(scanInputs[2].ExclusiveStartKey).toEqual({ matchId: 'cursor-1' });
-    expect(body.matches).toHaveLength(50);
-    expect(body.matches[0].matchId).toBe('match-59');
-    expect(body.matches[49].matchId).toBe('match-10');
+    expect(Object.keys(body)).toEqual(['matches']);
+    expect(body.matches.map((m) => m.matchId)).toEqual(
+      Array.from({ length: 50 }, (_, i) => `match-${59 - i}`)
+    );
   });
 
   it('getMatchesはScanが上限ページ数を超えたら打ち切ってログへ残す（issue #525）', async () => {

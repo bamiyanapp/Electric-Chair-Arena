@@ -53,10 +53,10 @@
   - 個性付きAI3種はキャラクター性を反映したヒューリスティック分岐、期待値計算AIは得点効率に基づく選択、ナッシュ均衡AIは混合戦略の計算により行動を決定する。いずれもLLMは使用しない。
   - 各AIの行動には、寸劇調の理由付きセリフ（reasoning）が付随する。
 - **対戦実況生成**:
-  - 対戦終了後、Gemini APIを呼び出して実況コメントを生成する（`GEMINI_API` 未設定時はモック文言）。
+  - 人間対AI戦のターンごとに、Gemini APIを呼び出して実況コメントを生成する（`GEMINI_API` 未設定時・日次上限の到達時・失敗時はモック文言）。
 - **レーティング更新**:
-  - 対戦終了時に勝敗結果からELOレーティングを再計算し、AIモデルの `rating` / `matchCount` を更新する。AIの行動パラメーター自体（確率テーブル等）は更新されず、対戦を重ねても行動ロジックは変化しない。
+  - 対戦終了時に勝敗結果からELOレーティングを再計算し、AIモデルの `rating` / `winCount` / `matchCount` を更新する。AIの行動パラメーター自体（確率テーブル等）は更新されず、対戦を重ねても行動ロジックは変化しない。
 
 ### 4.3 データベース
-- **AI Models (Players)**: AIモデルの定義、戦績・レーティング情報の保持（DynamoDB `PlayersTable`へ永続化。詳細は[`docs/db_design.md`](docs/db_design.md)参照）
+- **AI Models (Players)**: AIモデルの定義、戦績・レーティング情報の保持（DynamoDB `PlayersTable`へ永続化。詳細は[`docs/db_design.md`](db_design.md)参照）
 - **Matches**: 人間とAI、または人間同士の各マッチの勝敗結果、および詳細なターン履歴ログの保存（DynamoDB `MatchesTable`へ永続化）
