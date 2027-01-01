@@ -1,8 +1,7 @@
 // デプロイ後スモークテスト（issue #516）。
 //
-// CD（cd.yml）の deploy-backend ジョブ末尾から呼ぶ想定のスクリプト。
-// workflow への組み込み自体は workflow 変更のため別途行う。組み込み時は
-// `npx serverless info --verbose` の ServiceEndpoint を引数で渡すこと
+// CD（cd.yml）の deploy-backend・deploy-frontend ジョブ末尾から呼ぶためのスクリプト。
+// バックエンドの確認では、`npx serverless info --verbose` の ServiceEndpoint を引数で渡すこと
 // （URL のハードコードを増やさないため、本スクリプトは URL を持たない）。
 //
 // 対象は副作用の無い GET のみとする。POST（save-match・start-match 等）は
