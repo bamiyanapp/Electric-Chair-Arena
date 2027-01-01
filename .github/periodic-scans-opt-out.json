@@ -1,0 +1,3 @@
+{
+  "runtime-version-scan": "稼働中のNode.jsのバージョンを返すAPIが無いため、検査する対象が無い。Lambdaランタイムのサポート終了は、lambda-runtime-eol-scanで確認する"
+}

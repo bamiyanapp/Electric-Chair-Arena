@@ -1,0 +1,57 @@
+diff --git a/.github/workflows/periodic-scans.yml b/.github/workflows/periodic-scans.yml
+new file mode 100644
+index 0000000..fa38483
+--- /dev/null
++++ b/.github/workflows/periodic-scans.yml
+@@ -0,0 +1,51 @@
++name: Periodic Scans
++
++# issue #558。PRが出なくても、脆弱性・非推奨・過去のシークレット・Lambdaランタイムの期限を、定期的に確認する。
++# 手順はdev-standards/docs/ci-cd/cicd-security/dependency-risk-judgment-periodic-scans/を参照する。
++# 導入しないスキャンと理由は、.github/periodic-scans-opt-out.jsonに書く。
++# 時刻はUTC。日本時間では、毎日6:17と、毎週火曜の6:47になる。
++on:
++  schedule:
++    - cron: "17 21 * * *"
++    - cron: "47 21 * * 1"
++  workflow_dispatch: {}
++
++permissions:
++  contents: read
++
++jobs:
++  dependency-full-scan:
++    name: "依存フル脆弱性スキャン"
++    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 21 * * *'
++    permissions:
++      # 対応時間（MTTR）の台帳をdocs/generated/へコミットするため、書き込み権限が要る
++      contents: write
++      issues: write
++      pull-requests: write
++    uses: bamiyanapp/dev-standards/.github/workflows/reusable-dependency-full-scan.yml@v2.312.2
++    secrets:
++      BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
++
++  dependency-deprecation-scan:
++    name: "依存deprecatedスキャン"
++    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 21 * * 1'
++    permissions:
++      contents: read
++      issues: write
++    uses: bamiyanapp/dev-standards/.github/workflows/reusable-dependency-deprecation-scan.yml@v2.312.2
++
++  secret-full-scan:
++    name: "シークレット遡及スキャン"
++    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 21 * * 1'
++    permissions:
++      contents: read
++      issues: write
++    uses: bamiyanapp/dev-standards/.github/workflows/reusable-secret-full-scan.yml@v2.312.2
++
++  lambda-runtime-eol-scan:
++    name: "Lambdaランタイムのサポート終了スキャン"
++    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '47 21 * * 1'
++    permissions:
++      contents: read
++      issues: write
++    uses: bamiyanapp/dev-standards/.github/workflows/reusable-lambda-runtime-eol-scan.yml@v2.312.2
