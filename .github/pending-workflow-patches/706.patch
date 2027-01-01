@@ -1,0 +1,88 @@
+diff --git a/.github/workflows/tmp-diagnose-lambda-concurrency.yml b/.github/workflows/tmp-diagnose-lambda-concurrency.yml
+new file mode 100644
+index 0000000..42d0da6
+--- /dev/null
++++ b/.github/workflows/tmp-diagnose-lambda-concurrency.yml
+@@ -0,0 +1,82 @@
++name: tmp Diagnose Lambda Concurrency
++run-name: Lambdaの同時実行数の上限を確認する
++
++# 目的: 公開APIのスロットリング方式を決めるため、AWSアカウントの
++#       Lambda同時実行数の上限を読み取り、issue #706へ記録する。
++# 作成日: 2027-01-01
++# AWSに対しては読み取りだけを行う。
++# 結果を記録したら、このファイルは削除する
++# （dev-standardsのsandbox-unreachable-investigation Skill）。
++on:
++  push:
++    branches:
++      - main
++    paths:
++      - ".github/workflows/tmp-diagnose-lambda-concurrency.yml"
++  workflow_dispatch: {}
++
++permissions: {}
++
++concurrency:
++  group: tmp-diagnose-lambda-concurrency
++  cancel-in-progress: false
++
++jobs:
++  diagnose:
++    name: "Lambdaの同時実行数の上限を確認する"
++    if: github.ref == 'refs/heads/main'
++    runs-on: ubuntu-latest
++    timeout-minutes: 5
++    permissions:
++      issues: write
++    env:
++      ISSUE_NUMBER: "706"
++      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
++    steps:
++      - name: 同時実行数の上限を読み取る
++        id: settings
++        env:
++          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
++          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
++          # 上限はリージョンごと。backend/serverless.ymlのprovider.regionと同じ値にする
++          AWS_REGION: ap-northeast-1
++        run: |
++          set -euo pipefail
++          result=$(aws lambda get-account-settings \
++            --query '[AccountLimit.ConcurrentExecutions, AccountLimit.UnreservedConcurrentExecutions]' \
++            --output text)
++          read -r limit unreserved <<< "$result"
++          # 数値でない値を読んだまま判定すると、誤った判定を記録するため、失敗にする
++          [[ "$limit" =~ ^[0-9]+$ ]]
++          echo "limit=$limit" >> "$GITHUB_OUTPUT"
++          echo "unreserved=$unreserved" >> "$GITHUB_OUTPUT"
++          echo "上限: $limit / 予約されていない分: $unreserved" | tee -a "$GITHUB_STEP_SUMMARY"
++      - name: 結果をissueへ記録する
++        env:
++          GH_TOKEN: ${{ github.token }}
++          LIMIT: ${{ steps.settings.outputs.limit }}
++          UNRESERVED: ${{ steps.settings.outputs.unreserved }}
++        run: |
++          set -euo pipefail
++          if [ "$LIMIT" -ge 1000 ]; then
++            decision="案A（関数ごとの reservedConcurrency）を採用します。"
++          else
++            decision="1000未満のため、案B（プラグインの導入）を検討します。"
++          fi
++          printf '%s\n' \
++            "### Lambdaの同時実行数の調査結果（ap-northeast-1）" \
++            "" \
++            "- アカウントの上限: $LIMIT" \
++            "- 予約されていない分: $UNRESERVED" \
++            "- 判定: $decision" \
++            "- 実行の記録: $RUN_URL" \
++            "" \
++            "続きを自動で進めるには、ラベル ready-for-auto を付け直してください。" \
++            | gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file -
++      - name: 失敗をissueへ記録する
++        if: failure()
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
++            --body "Lambdaの同時実行数の調査に失敗しました。実行の記録: $RUN_URL"
