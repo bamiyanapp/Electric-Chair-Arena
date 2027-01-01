@@ -88,6 +88,6 @@ APIの利用回数を1日ごとに数える（issue #524）。名前は実況用
 3. **対戦結果の保存**: `MatchesTable` への追加（`startMatch` / `saveMatch`）。同じ `matchId` の試合は上書きしない。
    - 保存時に、参加したAIの `rating` / `winCount` / `matchCount` を加算更新する。人間対人間の場合は更新しない
 4. **対戦履歴の取得**: `MatchesTable` をScanし、作成日時の降順で最新50件を返す（`getMatches`、issue #525）。読み取りは最大10ページである。単件は `matchId` でGetする（`getMatchResult`）
-5. **日次上限の判定**: `CommentaryRateLimitTable` のカウンタを、上限未満の場合だけ加算する（`generateCommentary`・`saveMatch`・`reportClientError`）
+5. **日次上限の判定**: `CommentaryRateLimitTable` のカウンタを、上限未満の場合だけ加算する。対象は `generateCommentary`・`saveMatch`・`reportClientError` である。
 
 データはDynamoDBへ永続化され、再デプロイやコールドスタートでも保持される。
