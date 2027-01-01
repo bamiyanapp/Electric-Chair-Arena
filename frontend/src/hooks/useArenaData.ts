@@ -16,22 +16,29 @@ export function useArenaData() {
   const [leaderboard, setLeaderboard] = useState<Player[]>([]);
   const [matchesList, setMatchesList] = useState<MatchRecord[]>([]);
   // 一覧系APIの失敗・縮退応答時に立て、成功時に下ろす（issue #521）。
-  const [isBackendUnavailable, setIsBackendUnavailable] = useState(false);
+  // 取得元ごとに持つ。別の一覧の成功で下ろすと、参考データが画面に残ったまま
+  // 案内が消えるため。
+  const [fallbackSources, setFallbackSources] = useState({ players: false, leaderboard: false, matches: false });
+  const isBackendUnavailable = Object.values(fallbackSources).some(Boolean);
   // 人間対AIモードで選択中の対戦相手。一覧の取得後に初期値を入れる。
   const [player2Id, setPlayer2Id] = useState<string>('');
+
+  const setSourceFallback = (source: keyof typeof fallbackSources, isFallback: boolean) => {
+    setFallbackSources(prev => ({ ...prev, [source]: isFallback }));
+  };
 
   const fetchMatches = async () => {
     try {
       const data = await fetchMatchesData();
       if (data) {
         setMatchesList(data.matches.filter((m: MatchRecord) => m.matchId !== LEGACY_MOCK_MATCH_ID));
-        setIsBackendUnavailable(data.degraded);
+        setSourceFallback('matches', data.degraded);
         return;
       }
     } catch (e) {
       console.warn('API call failed, fallback to local storage', e);
     }
-    setIsBackendUnavailable(true);
+    setSourceFallback('matches', true);
 
     // APIが呼べない場合はLocalStorageから取得する。保存分も無ければ空状態を
     // 表示する。架空の試合を生成して実データのように見せることはしない
@@ -56,14 +63,14 @@ export function useArenaData() {
     try {
       const data = await fetchPlayersData();
       if (data && data.players.length > 0) {
-        setIsBackendUnavailable(data.degraded);
+        setSourceFallback('players', data.degraded);
         return applyFetchedPlayers(data.players);
       }
     } catch (e) {
       console.warn('Failed to fetch players, falling back to mock data', e);
     }
 
-    setIsBackendUnavailable(true);
+    setSourceFallback('players', true);
     return applyFetchedPlayers(getMockPlayers());
   };
 
@@ -72,14 +79,14 @@ export function useArenaData() {
       const data = await fetchLeaderboardData();
       if (data && data.leaderboard.length > 0) {
         setLeaderboard(data.leaderboard);
-        setIsBackendUnavailable(data.degraded);
+        setSourceFallback('leaderboard', data.degraded);
         return;
       }
     } catch (e) {
       console.warn('Failed to fetch leaderboard, falling back to mock data', e);
     }
 
-    setIsBackendUnavailable(true);
+    setSourceFallback('leaderboard', true);
     setLeaderboard(sortByRating(players));
   };
 
