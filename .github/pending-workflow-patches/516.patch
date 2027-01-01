@@ -1,0 +1,42 @@
+diff --git a/.github/workflows/cd.yml b/.github/workflows/cd.yml
+index e4333e7..77e9410 100644
+--- a/.github/workflows/cd.yml
++++ b/.github/workflows/cd.yml
+@@ -44,6 +44,10 @@ jobs:
+           artifact-path: frontend/out
+           node-version: '24'
+           workspaces: 'true'
++      - name: 🔎 デプロイ後の疎通確認（フロントエンド）
++        run: node scripts/smoke-test.mjs --frontend-url "$PAGE_URL"
++        env:
++          PAGE_URL: ${{ steps.deploy.outputs.page-url }}
+ 
+   deploy-backend:
+     runs-on: ubuntu-latest
+@@ -78,8 +82,15 @@ jobs:
+           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+       - name: serverless info
++        id: serverless-info
+         working-directory: backend
+-        run: npx serverless info --verbose
++        # 疎通確認に使うURLを、ここで取り出す（URLを直書きしない。issue #516）。
++        # 色付け用の制御文字が行頭に付いても取り出せるよう、行頭には固定しない。
++        run: |
++          info="$(npx serverless info --verbose)"
++          echo "$info"
++          endpoint="$(echo "$info" | sed -n 's|.*ServiceEndpoint: *\(https://[A-Za-z0-9._/-]*\).*|\1|p' | head -n 1)"
++          echo "service-endpoint=$endpoint" >> "$GITHUB_OUTPUT"
+         env:
+           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+@@ -92,3 +103,9 @@ jobs:
+           AWS_REGION: ap-northeast-1
+           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
++      # GETのみを呼ぶ。POSTはレーティングを変えるため呼ばない（issue #516）。
++      # URLが取り出せなかった場合は空文字列になり、スクリプトが失敗する。
++      - name: 🔎 デプロイ後の疎通確認（バックエンド）
++        run: node scripts/smoke-test.mjs "$SERVICE_ENDPOINT"
++        env:
++          SERVICE_ENDPOINT: ${{ steps.serverless-info.outputs.service-endpoint }}
