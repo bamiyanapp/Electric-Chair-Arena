@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { prependMatch, MAX_STORED_MATCHES } from './matchHistory';
+import { describe, it, expect, vi } from 'vitest';
+import { prependMatch, storeMatchLocally, MAX_STORED_MATCHES } from './matchHistory';
 
 // issue #535: 101件目を保存すると最古の1件が削除されることを固定する
 describe('prependMatch', () => {
@@ -27,5 +27,24 @@ describe('prependMatch', () => {
       { matchId: 'b' },
       { matchId: 'a' },
     ]);
+  });
+});
+
+describe('storeMatchLocally', () => {
+  it('localStorageへの保存に失敗しても例外を投げず、警告を出す', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+    const record = {
+      matchId: 'match-1', player1Id: 'p1', player2Id: 'p2', winnerId: 'p1',
+      ratingDiff: 0, createdAt: '2027-01-01T00:00:00.000Z', logs: [],
+    };
+
+    expect(() => storeMatchLocally(record)).not.toThrow();
+    expect(warn).toHaveBeenCalledWith('Failed to save match to local storage', expect.any(Error));
+
+    setItem.mockRestore();
+    warn.mockRestore();
   });
 });
