@@ -1,5 +1,5 @@
 import { GAME_RULES } from '@/constants/rules';
-import type { MatchResult, OpponentAction, OpponentHistory } from './types';
+import type { MatchResult, OpponentAction, OpponentHistory, Player, TempNextState } from './types';
 
 // ゲーム進行の純粋ロジック（issue #527 フェーズ1でpage.tsxから抽出）。
 // 演出（sleep・state更新）とは分離し、単体テストと共通フィクスチャ
@@ -88,4 +88,30 @@ export function resolveWinner(
     return 'draw';
   }
   return '';
+}
+
+// 開始直後の試合。matchIdはモードが分かるprefixを付ける。
+export function createMatch(mode: MatchResult['mode'], player1: Player, player2: Player): MatchResult {
+  return {
+    matchId: `match-${mode}-${crypto.randomUUID()}`,
+    mode,
+    player1,
+    player2,
+    winner: '',
+    ratingDiff: 0,
+    scores: { p1: 0, p2: 0 },
+    shocks: { p1: 0, p2: 0 },
+    logs: [],
+  };
+}
+
+// 確定前の次状態を試合へ反映した、新しい試合を返す。
+export function appendTurn(match: MatchResult, pending: TempNextState): MatchResult {
+  return {
+    ...match,
+    winner: pending.winner,
+    scores: pending.newScores,
+    shocks: pending.newShocks,
+    logs: [...match.logs, pending.newLog],
+  };
 }

@@ -896,65 +896,58 @@ describe('Backend Handler Specification Tests', () => {
     expect(resDuplicate.statusCode).toBe(400);
   });
 
-  it('rejects a rated match whose declared winner contradicts the replayed logs (issue #523)', async () => {
+  // scenarioLogs('score-win-p1')の正常な申告を1箇所だけ改ざんする。
+  it.each([
+    ['swaps the winner', () => ({ winnerId: 'ai-okano' })],
+    ['tampers with the scores', () => ({ scores: { p1: 40, p2: 0 } })],
+    ['omits the logs', () => ({ logs: undefined })],
+    ['has a log after the decision', (logs) => ({
+      logs: [...logs, { turn: logs.length + 1, isHumanSetter: true, chosenChair: 3, isShocked: false }],
+    })],
+    ['chooses the same chair again', (logs) => ({
+      logs: logs.map((log, i) => (i === 1 ? { ...log, chosenChair: logs[0].chosenChair } : log)),
+    })],
+    ['skips a turn number', (logs) => ({
+      logs: logs.map((log, i) => (i === 1 ? { ...log, turn: 3 } : log)),
+    })],
+  ])('returns 400 without any write when a rated match %s (issue #523)', async (_name, tamper) => {
+    const logs = scenarioLogs('score-win-p1');
     const res = await saveMatch({
       body: JSON.stringify({
-        matchId: 'test-replay-forged-winner',
+        matchId: 'test-replay-rejected',
         player1Id: 'human',
         player2Id: 'ai-okano',
-        // ログ上はp2（AI）の勝ちだが、人間の勝ちと申告する
         winnerId: 'human',
-        scores: { p1: 35, p2: 40 },
+        scores: { p1: 40, p2: 32 },
         shocks: { p1: 0, p2: 0 },
-        logs: scenarioLogs('score-win-p2'),
+        logs,
+        ...tamper(logs),
       }),
     });
     expect(res.statusCode).toBe(400);
-    expect(dynamoSendMock.mock.calls.some(([c]) => c.constructor.name === 'TransactWriteCommand')).toBe(false);
+    const writes = dynamoSendMock.mock.calls.filter(([command]) =>
+      ['PutCommand', 'UpdateCommand', 'TransactWriteCommand'].includes(command.constructor.name));
+    expect(writes).toEqual([]);
   });
 
-  it('rejects a rated match with tampered scores, missing logs, or logs past the decision (issue #523)', async () => {
-    const base = {
-      player1Id: 'human',
-      player2Id: 'ai-okano',
-      winnerId: 'human',
-      scores: { p1: 40, p2: 32 },
-      shocks: { p1: 0, p2: 0 },
-      logs: scenarioLogs('score-win-p1'),
-    };
-    const tampered = await saveMatch({
-      body: JSON.stringify({ ...base, matchId: 'test-replay-tampered', scores: { p1: 40, p2: 0 } }),
-    });
-    expect(tampered.statusCode).toBe(400);
-
-    const missing = await saveMatch({
-      body: JSON.stringify({ ...base, matchId: 'test-replay-missing-logs', logs: undefined }),
-    });
-    expect(missing.statusCode).toBe(400);
-
-    const extraLogs = [...base.logs, {
-      turn: base.logs.length + 1, isHumanSetter: true, chosenChair: 3, isShocked: false,
-    }];
-    const extra = await saveMatch({
-      body: JSON.stringify({ ...base, matchId: 'test-replay-extra-log', logs: extraLogs }),
-    });
-    expect(extra.statusCode).toBe(400);
-  });
-
-  it('accepts a rated draw whose logs replay to a draw (issue #523)', async () => {
-    const res = await saveMatch({
-      body: JSON.stringify({
-        matchId: 'test-replay-draw',
-        player1Id: 'human',
-        player2Id: 'ai-okano',
-        winnerId: 'draw',
-        scores: { p1: 36, p2: 36 },
-        shocks: { p1: 0, p2: 0 },
-        logs: scenarioLogs('draw'),
-      }),
-    });
-    expect(res.statusCode).toBe(200);
-  });
+  // 得点勝ち・感電負け・椅子切れ・引き分けの正常な申告は、引き続き保存できる。
+  it.each(gameScenarios.filter((s) => s.expected.winner !== '').map((s) => [s.name, s]))(
+    'accepts a rated match whose logs replay to the declared result: %s (issue #523)',
+    async (name, { expected }) => {
+      const res = await saveMatch({
+        body: JSON.stringify({
+          matchId: `test-replay-${name}`,
+          player1Id: 'human',
+          player2Id: 'ai-okano',
+          winnerId: { p1: 'human', p2: 'ai-okano', draw: 'draw' }[expected.winner],
+          scores: expected.scores,
+          shocks: expected.shocks,
+          logs: scenarioLogs(name),
+        }),
+      });
+      expect(res.statusCode).toBe(200);
+    }
+  );
 
   it('should persist the AI rating update to DynamoDB when saveMatch succeeds', async () => {
     await saveMatch({

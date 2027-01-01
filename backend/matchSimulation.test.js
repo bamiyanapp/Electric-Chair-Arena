@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
+import { readFileSync } from 'fs';
 
 const requireFromHere = createRequire(import.meta.url);
 const { resolveStartMatchWinner } = requireFromHere('./matchSimulation.js');
@@ -24,6 +25,23 @@ describe('resolveStartMatchWinner', () => {
 
   it('完全な同点はdraw', () => {
     expect(resolveStartMatchWinner(p1, p2, { p1: 5, p2: 5 }, { p1: 1, p2: 1 })).toBe('draw');
+  });
+});
+
+// フロントエンドと共有する共通フィクスチャ（issue #529）。
+// resolveStartMatchWinnerは決着後にだけ呼ばれるため、未決着のシナリオは対象外
+// （未決着はmatchReplay.test.jsで検証する）。
+const { scenarios } = JSON.parse(
+  readFileSync(new URL('../shared-fixtures/game-scenarios.json', import.meta.url), 'utf-8')
+);
+
+describe('resolveStartMatchWinnerと共通フィクスチャの一致 (issue #529)', () => {
+  const decided = scenarios.filter((s) => s.expected.winner !== '');
+
+  it.each(decided.map((s) => [s.name, s]))('%s', (_name, { expected }) => {
+    expect(
+      resolveStartMatchWinner({ playerId: 'p1' }, { playerId: 'p2' }, expected.scores, expected.shocks)
+    ).toBe(expected.winner);
   });
 });
 
