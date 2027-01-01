@@ -3,7 +3,7 @@
 // 応答の取り出しだけを行う。失敗時は例外を投げるかnullを返し、
 // 呼び出し側の既存の縮退経路へ合流させる。
 
-import { fetchWithTimeout, SAVE_MATCH_TIMEOUT_MS } from './fetchWithTimeout';
+import { fetchWithTimeout, API_TIMEOUT_MS, SAVE_MATCH_TIMEOUT_MS } from './fetchWithTimeout';
 import type { MatchRecord, OpponentHistory, Player } from '@/game/types';
 
 const DEFAULT_API_URL = 'http://localhost:3000/dev';
@@ -41,16 +41,22 @@ export async function fetchCommentaryText(
   state: CommentaryGameState,
   action: CommentaryAction
 ): Promise<string> {
-  const res = await fetchWithTimeout(`${getApiUrl()}/generate-commentary`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ gameState: state, action }),
-  });
-  if (!res.ok) {
-    throw new Error(`commentary fetch failed: ${res.status}`);
-  }
-  const data = await res.json();
-  return typeof data?.commentary === 'string' ? data.commentary : '';
+  return fetchWithTimeout(
+    `${getApiUrl()}/generate-commentary`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gameState: state, action }),
+    },
+    API_TIMEOUT_MS,
+    async (res) => {
+      if (!res.ok) {
+        throw new Error(`commentary fetch failed: ${res.status}`);
+      }
+      const data = await res.json();
+      return typeof data?.commentary === 'string' ? data.commentary : '';
+    }
+  );
 }
 
 export type AiMove = {
@@ -81,20 +87,23 @@ export async function fetchAiMove(
   opponentHistory?: OpponentHistory
 ): Promise<AiMove> {
   try {
-    const res = await fetchWithTimeout(`${getApiUrl()}/ai-move`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        aiPlayerId,
-        role,
-        remainingChairs,
-        ...matchState,
-        ...(opponentHistory ? { opponentHistory } : {}),
-      }),
-    });
-    if (res.ok) {
-      return { ...(await res.json()), isFallback: false };
-    }
+    const move = await fetchWithTimeout<AiMove | null>(
+      `${getApiUrl()}/ai-move`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          aiPlayerId,
+          role,
+          remainingChairs,
+          ...matchState,
+          ...(opponentHistory ? { opponentHistory } : {}),
+        }),
+      },
+      API_TIMEOUT_MS,
+      async (res) => (res.ok ? { ...(await res.json()), isFallback: false } : null)
+    );
+    if (move) return move;
   } catch (e) {
     console.warn('API call failed, fallback to mock', e);
   }
@@ -115,13 +124,14 @@ export type PlayersData = { players: Player[]; degraded: boolean };
 export type LeaderboardData = { leaderboard: Player[]; degraded: boolean };
 
 async function fetchList<T>(path: string, key: string): Promise<(T & { degraded: boolean }) | null> {
-  const res = await fetchWithTimeout(`${getApiUrl()}${path}`);
-  if (!res.ok) return null;
-  const data = await res.json();
-  // 一覧でない値が返ると呼び出し側のmap等で落ちるため、空配列へ寄せる（issue #589）
-  return { [key]: Array.isArray(data?.[key]) ? data[key] : [], degraded: data?.degraded === true } as T & {
-    degraded: boolean;
-  };
+  return fetchWithTimeout(`${getApiUrl()}${path}`, {}, API_TIMEOUT_MS, async (res) => {
+    if (!res.ok) return null;
+    const data = await res.json();
+    // 一覧でない値が返ると呼び出し側のmap等で落ちるため、空配列へ寄せる（issue #589）
+    return { [key]: Array.isArray(data?.[key]) ? data[key] : [], degraded: data?.degraded === true } as T & {
+      degraded: boolean;
+    };
+  });
 }
 
 export function fetchMatchesData(): Promise<MatchesData | null> {
@@ -143,23 +153,25 @@ export async function saveMatchRecord(
   parseRatingDiff = false
 ): Promise<{ aiRatingDiff?: number } | null> {
   try {
-    const res = await fetchWithTimeout(
+    return await fetchWithTimeout(
       `${getApiUrl()}/save-match`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(matchRecord),
       },
-      SAVE_MATCH_TIMEOUT_MS
+      SAVE_MATCH_TIMEOUT_MS,
+      async (res) => {
+        if (!res.ok) {
+          console.warn(`Failed to save match result to API: ${res.status}`);
+          return null;
+        }
+        if (!parseRatingDiff) return {};
+        const data = await res.json();
+        const aiRatingDiff = data?.match?.aiRatingDiff;
+        return typeof aiRatingDiff === 'number' && Number.isFinite(aiRatingDiff) ? { aiRatingDiff } : {};
+      }
     );
-    if (!res.ok) {
-      console.warn(`Failed to save match result to API: ${res.status}`);
-      return null;
-    }
-    if (!parseRatingDiff) return {};
-    const data = await res.json();
-    const aiRatingDiff = data?.match?.aiRatingDiff;
-    return typeof aiRatingDiff === 'number' && Number.isFinite(aiRatingDiff) ? { aiRatingDiff } : {};
   } catch (e) {
     console.warn('Failed to save match result to API', e);
     return null;

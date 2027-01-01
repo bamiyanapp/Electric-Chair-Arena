@@ -108,3 +108,60 @@ describe('lib/api (issue #527 フェーズ2)', () => {
     await expect(saveMatchRecord({ matchId: 'm1' } as MatchRecord, true)).resolves.toEqual({});
   });
 });
+
+// issue #526: 応答が返らない場合に、所定時間後に呼び出し側の失敗経路へ進むことを
+// 6つのAPIすべてで固定する
+describe('lib/api タイムアウト (issue #526)', () => {
+  // 実際のfetchと同じく、中断されるまで解決しないPromise
+  const pendingUntilAbort = (signal?: AbortSignal | null) =>
+    new Promise<never>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    });
+
+  const state = { scores: { p1: 0, p2: 0 }, shocks: { p1: 0, p2: 0 }, remainingChairs: [1], winner: '' };
+  const action = { isHumanSetter: true, chosenChair: 1, isShocked: false };
+  const record = { matchId: 'm1' } as MatchRecord;
+
+  // 呼び出し側（page.tsx）は、例外・null・isFallbackのいずれかで縮退する
+  const cases: [string, number, () => Promise<unknown>, unknown][] = [
+    ['ai-move', 8000, () => fetchAiMove('ai-nash', 'set', [4]), { setChairs: [4], chosenChair: 4, isFallback: true }],
+    ['generate-commentary', 8000, () => fetchCommentaryText(state, action), 'rejected'],
+    ['get-matches', 8000, () => fetchMatchesData(), 'rejected'],
+    ['get-players', 8000, () => fetchPlayersData(), 'rejected'],
+    ['get-leaderboard', 8000, () => fetchLeaderboardData(), 'rejected'],
+    ['save-match', 10000, () => saveMatchRecord(record, true), null],
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    fetchMock.mockReset();
+  });
+
+  const expectFallbackAfter = async (timeoutMs: number, call: () => Promise<unknown>, expected: unknown) => {
+    const settled = vi.fn();
+    call().then(settled, () => settled('rejected'));
+
+    await vi.advanceTimersByTimeAsync(timeoutMs - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledWith(expected);
+  };
+
+  it.each(cases)('%s は応答が返らなければ %i ms後にフォールバックへ進む', async (_name, timeoutMs, call, expected) => {
+    fetchMock.mockImplementation((_url: string, init: RequestInit) => pendingUntilAbort(init.signal));
+    await expectFallbackAfter(timeoutMs, call, expected);
+  });
+
+  it.each(cases)('%s は本文の受信が止まっても %i ms後にフォールバックへ進む', async (_name, timeoutMs, call, expected) => {
+    fetchMock.mockImplementation((_url: string, init: RequestInit) =>
+      Promise.resolve({ ok: true, status: 200, json: () => pendingUntilAbort(init.signal) })
+    );
+    await expectFallbackAfter(timeoutMs, call, expected);
+  });
+});
