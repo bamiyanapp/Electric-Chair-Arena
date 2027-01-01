@@ -18,8 +18,14 @@ fakeDynamoClientModule.exports = {
 };
 Module._cache[dynamoClientPath] = fakeDynamoClientModule;
 delete Module._cache[requireFromHere.resolve('./repository.js')];
-const { loadPlayers, getPlayerById, loadMatches, getMatchById } =
-  requireFromHere('./repository.js');
+const {
+  recordMatchToDynamo,
+  applyPlayerRatingUpdate,
+  loadPlayers,
+  getPlayerById,
+  loadMatches,
+  getMatchById,
+} = requireFromHere('./repository.js');
 const { initialPlayers, initialMatches } = requireFromHere('./seedData.js');
 
 beforeEach(() => {
@@ -102,5 +108,30 @@ describe('repositoryの読み取りフォールバック (issue #589)', () => {
     const known = initialMatches[0];
     await expect(getMatchById(known.matchId)).resolves.toEqual(known);
     await expect(getMatchById('no-such-match')).resolves.toBeNull();
+  });
+});
+
+describe('DynamoDB失敗を握りつぶす箇所の[OpsError]ログ (issue #522)', () => {
+  const player = initialPlayers[0];
+
+  it.each([
+    ['recordMatchToDynamo', () => recordMatchToDynamo({ matchId: 'm1' })],
+    ['applyPlayerRatingUpdate', () => applyPlayerRatingUpdate(player, 16, true)],
+    ['loadPlayers', () => loadPlayers()],
+    ['getPlayerById', () => getPlayerById(player.playerId)],
+    ['loadMatches', () => loadMatches()],
+    ['getMatchById', () => getMatchById(initialMatches[0].matchId)],
+  ])('%sは失敗を例外にせず、操作名とメッセージをログへ出す', async (operation, run) => {
+    sendMock = vi.fn(async () => {
+      throw new Error('DynamoDB unavailable');
+    });
+    // beforeEachのspyは呼び出し履歴が残るため、ここで消してから数える
+    console.error.mockClear();
+
+    await run();
+
+    expect(console.error.mock.calls).toEqual([
+      ['[OpsError]', JSON.stringify({ operation, message: 'DynamoDB unavailable' })],
+    ]);
   });
 });
