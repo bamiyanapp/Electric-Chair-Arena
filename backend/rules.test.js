@@ -18,8 +18,8 @@ describe('Game Rules Constants Tests', () => {
     expect(GAME_RULES.MIN_CHAIRS_TO_END).toBe(1);
   });
 
-  // 人間/PVPの親は常に1脚しか設置できない(frontend/src/app/page.tsxのhumanSetChairs/
-  // pvpSetChairは常に単一の椅子)。AI側だけがMAX_CHAIRS_TO_SETにより複数脚設置できる
+  // 人間/PVPの親は常に1脚しか設置できない(frontend/src/hooks/useHumanMatch.tsのhumanSetChairs/
+  // usePvpMatch.tsのpvpSetChairは常に単一の椅子)。AI側だけがMAX_CHAIRS_TO_SETにより複数脚設置できる
   // 非対称は構造的に人間側が不利になるゲームバランス上のバグのため、
   // MAX/MIN_CHAIRS_TO_SETは常に1で揃える。
   it('keeps MAX_CHAIRS_TO_SET equal to MIN_CHAIRS_TO_SET so the AI setter is symmetric with the human/PVP setter (always 1 chair)', () => {

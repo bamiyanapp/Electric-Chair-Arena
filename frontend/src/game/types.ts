@@ -51,3 +51,16 @@ export type MatchRecord = {
   // 呼び出し側でmatchIdからの推測にフォールバックする。
   mode?: 'human' | 'pvp';
 };
+
+// 対戦画面の進行段階（PVPモード・人間対AIモード）。
+export type PvpStage = 'LOBBY_START' | 'SETTING_CHAIR' | 'CONFIRM_NEXT_PLAYER' | 'CHOOSING_CHAIR' | 'REVEALING' | 'SHOW_RESULT';
+export type GameStep = 'IDLE' | 'AI_THINKING' | 'REVEALING' | 'SHOW_RESULT';
+
+// 確定前（「次のターンへ」を押す前）の次状態。
+export type TempNextState = {
+  winner: string;
+  newScores: { p1: number; p2: number };
+  newShocks: { p1: number; p2: number };
+  newLog: GameLog;
+  aiSetChairs?: number[];
+};

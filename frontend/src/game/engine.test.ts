@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyTurn, buildOpponentHistory, getCurrentRemainingChairs, resolveWinner } from './engine';
+import { appendTurn, applyTurn, buildOpponentHistory, createMatch, getCurrentRemainingChairs, resolveWinner } from './engine';
 import type { MatchResult } from './types';
 
 const baseMatch: MatchResult = {
@@ -85,5 +85,26 @@ describe('resolveWinner', () => {
     expect(resolveWinner({ p1: 20, p2: 10 }, { p1: 0, p2: 0 }, 1, ids)).toBe('p1');
     expect(resolveWinner({ p1: 10, p2: 10 }, { p1: 1, p2: 0 }, 1, ids)).toBe('p2');
     expect(resolveWinner({ p1: 10, p2: 10 }, { p1: 0, p2: 0 }, 1, ids)).toBe('draw');
+  });
+});
+
+describe('createMatch / appendTurn', () => {
+  it('開始直後の試合を、モードが分かるmatchIdで作る', () => {
+    const match = createMatch('pvp', baseMatch.player1, baseMatch.player2);
+    expect(match.matchId.startsWith('match-pvp-')).toBe(true);
+    expect(match).toMatchObject({ mode: 'pvp', winner: '', scores: { p1: 0, p2: 0 }, logs: [] });
+  });
+
+  it('確定前の次状態を反映し、元の試合は書き換えない', () => {
+    const match = createMatch('human', baseMatch.player1, baseMatch.player2);
+    const newLog = { turn: 1, isHumanSetter: true, chosenChair: 2, isShocked: false, remainingChairs: [1, 3] };
+    const next = appendTurn(match, {
+      winner: 'human',
+      newScores: { p1: 0, p2: 2 },
+      newShocks: { p1: 0, p2: 0 },
+      newLog,
+    });
+    expect(next).toMatchObject({ winner: 'human', scores: { p1: 0, p2: 2 }, logs: [newLog] });
+    expect(match.logs).toEqual([]);
   });
 });
