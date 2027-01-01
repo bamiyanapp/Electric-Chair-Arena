@@ -17,6 +17,11 @@ const {
 const { generateCommentary } = require('./commentaryHandler.js');
 const { planAiRatingUpdate, persistSavedMatch } = require('./matchPersistence.js');
 const {
+  isWithinSaveMatchLimit,
+  isWithinClientErrorLimit,
+  tooManyRequestsResponse,
+} = require('./rateLimit.js');
+const {
   runStartMatchSimulation,
   applyStartMatchRatingUpdates,
 } = require('./matchSimulation.js');
@@ -211,6 +216,11 @@ module.exports.saveMatch = async (event) => {
       };
     }
 
+    // 接続元ごとの日次上限（issue #524）。プレイヤーや試合の読み書きより前に数える
+    if (!(await isWithinSaveMatchLimit(event))) {
+      return tooManyRequestsResponse(event);
+    }
+
     const [p1, p2] = await Promise.all([
       isHumanPseudoPlayerId(player1Id) ? makeHumanPseudoPlayer(player1Id) : getPlayerById(player1Id),
       isHumanPseudoPlayerId(player2Id) ? makeHumanPseudoPlayer(player2Id) : getPlayerById(player2Id),
@@ -282,6 +292,11 @@ module.exports.reportClientError = async (event) => {
         headers: corsHeaders(event),
         body: JSON.stringify({ error: 'Missing parameters' }),
       };
+    }
+
+    // ログの容量を抑える接続元ごとの日次上限（issue #524）
+    if (!(await isWithinClientErrorLimit(event))) {
+      return tooManyRequestsResponse(event);
     }
 
     // Lambdaの標準動作でCloudWatch Logsに残る

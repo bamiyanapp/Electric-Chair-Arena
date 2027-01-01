@@ -10,7 +10,7 @@
   - プレイヤーと試合の読み取りは、`backend/repository.js`が`ScanCommand`・`GetCommand`で行う。試合結果とレーティング更新も書き込む。
   - テーブルが空の場合と、取得に失敗した場合は、`backend/seedData.js`の初期データへフォールバックする。
   - 取得失敗時は`[OpsError]`ログを出す。一覧系の応答には`degraded: true`も付ける（issue #522）。
-  - `CommentaryRateLimitTable`は、Gemini実況の日次上限を数えるカウンタである（issue #524）。
+  - `CommentaryRateLimitTable`は、日次上限を数えるカウンタである（issue #524）。実況と、接続元ごとの制限で使う。
 - **Infrastructure**: OSLS (Serverless Framework v3互換)
 - **AI Integration**: Gemini API は対戦の実況テキスト生成（`generateCommentary`）にのみ使用。AI自体の行動決定はLLMを使わない。`backend/aiStrategy.js` のヒューリスティックロジック（個性付きAI3種・ランダムAI・期待値計算AI）と `backend/nash.js` のナッシュ均衡AIで行う。OpenAI APIは使用していない。
 - **運用監視**: 各APIのLambda（`reportClientError`を除く）でエラーが発生すると、CloudWatch Alarm（Errorsメトリクス）が発火する。DynamoDB障害を握りつぶしてフォールバックした場合も、`[OpsError]`ログを数えるMetricFilterとAlarmで検知する（issue #522）。API Gatewayの5xxもAlarmで検知する（issue #536）。いずれもSNS Topic経由で`opsAlert` Lambda（`backend/opsAlertLambda.js`）を起動し、運用監視専用LINE Bot（全プロダクト共通）へ通知する。詳細は`dev-standards/docs/ops-monitoring-pattern.md`を参照する。
@@ -35,6 +35,7 @@
   - AIモデル一覧、レーティング順のランキングを返す。
 - **startMatch / saveMatch**:
   - 対戦の作成、終了後の結果保存とELOレーティング更新（勝敗数・対戦数の加算を含む）。
+  - `startMatch`はHTTPで公開しない（issue #524）。`saveMatch`は接続元ごとの日次上限を持つ。
 - **getMatches / getMatchResult**:
   - 保存済み対戦の一覧・詳細取得。
 - **getAiMove**:
@@ -42,7 +43,7 @@
 - **generateCommentary**:
   - Gemini API を呼び出し、対戦の実況テキストを生成する。`GEMINI_API` の未設定時、日次上限の到達時、API呼び出しの失敗時は、モック文言を返す。
 - **reportClientError**:
-  - フロントエンドのError Boundaryが捕捉した未処理例外を受け取り、CloudWatch Logsへ記録する。
+  - フロントエンドのError Boundaryが捕捉した未処理例外を受け取り、CloudWatch Logsへ記録する。接続元ごとの日次上限を持つ。
 - **opsAlert**:
   - CloudWatch AlarmがSNS経由で起動する運用監視用の関数。発火したAlarmの内容を運用監視専用LINE Botへ通知する。
 
@@ -54,7 +55,7 @@
 - **Matches**:
   - 対戦ID、プレイヤー（人間 or AI）情報、最終スコア、感電回数、勝者、レーティング差分、詳細なターンログ、作成日時。
 - **CommentaryRateLimit**:
-  - Gemini実況を呼び出した回数の日次カウンタ。TTLで自動削除される。
+  - Gemini実況の呼び出しと、接続元ごとのリクエストの日次カウンタ。TTLで自動削除される。
 
 PlayersとMatchesは、DynamoDBテーブル（`PlayersTable`・`MatchesTable`）へ永続化され、複数インスタンス間で共有される。初期データは`backend/seedData.js`に定義し、`backend/seed.js`で投入する。読み取り時にテーブルが空、または取得に失敗した場合は、初期データへフォールバックする。属性の詳細は[`db_design.md`](db_design.md)を参照する。
 

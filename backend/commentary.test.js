@@ -11,7 +11,8 @@ const dynamoClientPath = requireFromHere.resolve('./dynamoClient.js');
 let counterSend = vi.fn(async () => ({}));
 const fakeDynamoClientModule = new Module(dynamoClientPath);
 fakeDynamoClientModule.exports = {
-  docClient: { send: (command) => counterSend(command) },
+  ddbClient: { send: (command) => counterSend(command) },
+  docClient: { send: vi.fn(async () => ({})) },
   MATCHES_TABLE: 'test-matches-table',
   PLAYERS_TABLE: 'test-players-table',
   COMMENTARY_RATE_LIMIT_TABLE: 'test-rate-limit-table',
@@ -21,7 +22,7 @@ const handlerPath = requireFromHere.resolve('./handler.js');
 delete Module._cache[handlerPath];
 // repository.js・matchSimulation.jsもdynamoClient.jsをrequireするため、
 // 本物のdynamoClient.js付きでキャッシュされていた場合は合わせて消す（issue #528）
-for (const name of ['./repository.js', './matchSimulation.js', './commentaryHandler.js', './matchPersistence.js']) {
+for (const name of ['./repository.js', './matchSimulation.js', './commentaryHandler.js', './matchPersistence.js', './rateLimit.js']) {
   delete Module._cache[requireFromHere.resolve(name)];
 }
 const { generateCommentary } = requireFromHere('./handler.js');

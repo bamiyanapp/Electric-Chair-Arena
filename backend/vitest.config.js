@@ -13,6 +13,7 @@ export default defineConfig({
         // このリポジトリのカバレッジ計測対象には含めない
         'opsAlertNotifier.js',
         'clientErrorReporting.js',
+        'dailyRateLimit.js',
         '**/node_modules/**',
         '**/dist/**',
       ],

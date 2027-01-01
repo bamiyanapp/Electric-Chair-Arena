@@ -9,6 +9,8 @@ const COMMAND_TO_ACTIONS = {
   GetCommand: ['dynamodb:GetItem'],
   PutCommand: ['dynamodb:PutItem'],
   UpdateCommand: ['dynamodb:UpdateItem'],
+  // 共通のレート制限ヘルパー（低レベルのクライアント）
+  UpdateItemCommand: ['dynamodb:UpdateItem'],
   ScanCommand: ['dynamodb:Scan'],
   QueryCommand: ['dynamodb:Query'],
   DeleteCommand: ['dynamodb:DeleteItem'],

@@ -17,8 +17,10 @@ provider:
     MATCHES_TABLE: ${self:service}-matches-${opt:stage, 'dev'}
     PLAYERS_TABLE: ${self:service}-players-${opt:stage, 'dev'}
     COMMENTARY_RATE_LIMIT_TABLE: ${self:service}-commentary-rate-limit-${opt:stage, 'dev'}
-    # Gemini実況の日次上限（issue #524）
-    COMMENTARY_DAILY_LIMIT: '500'
+    # 1日あたりの利用上限（issue #524）。実況はアプリ全体、ほかは接続元ごと。
+    COMMENTARY_DAILY_LIMIT: '200'
+    SAVE_MATCH_DAILY_LIMIT_PER_IP: '50'
+    CLIENT_ERROR_DAILY_LIMIT_PER_IP: '20'
   iam:
     role:
       statements:
@@ -69,26 +71,10 @@ functions:
               - X-Amz-Security-Token
               - X-Amz-User-Agent
             allowCredentials: false
+  # HTTPでは公開しない（issue #524）。呼ぶたびにAIのレーティングが
+  # 変わるため、必要なときだけLambdaを直接呼び出す。
   startMatch:
     handler: handler.startMatch
-    events:
-      - http:
-          path: start-match
-          method: post
-          cors:
-            # 全オリジン許可にしない（issue #536）。
-            # handler.js側の応答ヘッダーも同じ一覧で制限する。
-            origins:
-              - 'https://bamiyanapp.github.io'
-              - 'http://localhost:3000'
-            headers:
-              - Content-Type
-              - X-Amz-Date
-              - Authorization
-              - X-Api-Key
-              - X-Amz-Security-Token
-              - X-Amz-User-Agent
-            allowCredentials: false
   getMatches:
     handler: handler.getMatches
     events:
@@ -306,8 +292,8 @@ resources:
     # エラーも無いとみなし正常とする）。ユーザー操作駆動のAPIで常時呼び出しが
     # あるとは限らないため、ops-monitoring-pattern.md本来の「無呼び出し検知」
     # （TreatMissingData: breaching）ではなく「エラー検知」パターンを採用する
-    # Gemini実況の日次上限カウンタ（issue #524）。日付ごとに新しい
-    # アイテムになり、TTLで自動削除されるため、データ保護は付けない。
+    # 日次上限のカウンタ（issue #524）。実況と、接続元ごとの制限で使う。
+    # 日付ごとに新しいアイテムになり、TTLで自動削除されるため、データ保護は付けない。
     CommentaryRateLimitTable:
       Type: AWS::DynamoDB::Table
       Properties:
