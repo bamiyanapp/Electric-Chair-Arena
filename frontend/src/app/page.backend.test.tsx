@@ -100,6 +100,45 @@ describe('Home Component: バックエンド未接続と過去の試合', () => 
       expect(screen.getByText('リーダーボード')).toBeDefined();
     });
     expect(screen.queryByRole('status')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'ロビーへ戻る' }));
+    fireEvent.click(screen.getByRole('button', { name: /過去のスコアボード一覧/ }));
+    await waitFor(() => {
+      expect(screen.getByText('まだ試合がありません。')).toBeDefined();
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('keeps the notice on the lobby while mock players remain, even after another list API succeeds (issue #521)', async () => {
+    global.fetch = vi.fn((url: FetchUrl) => {
+      if (url.toString().includes('get-leaderboard')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            leaderboard: [
+              { playerId: 'ai-real', name: '実データAI', type: 'personality', rating: 1700, winCount: 1, matchCount: 2 },
+            ],
+          }),
+        } as Response);
+      }
+      return Promise.reject(new Error('Network error'));
+    });
+
+    render(<HomeContent />);
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^ランキング/ }));
+    await waitFor(() => {
+      expect(screen.getByText('実データAI')).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'ロビーへ戻る' }));
+    await waitFor(() => {
+      expect(screen.getByText('登録プレイヤー一覧')).toBeDefined();
+    });
+    expect(screen.getByRole('status').textContent).toContain('参考データを表示しています');
   });
 
   it('shows the notice on the leaderboard when the API fails (issue #521)', async () => {
