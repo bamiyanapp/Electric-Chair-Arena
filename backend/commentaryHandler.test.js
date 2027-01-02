@@ -10,11 +10,13 @@ const requireFromHere = createRequire(import.meta.url);
 const dynamoClientPath = requireFromHere.resolve('./dynamoClient.js');
 const fakeDynamoClientModule = new Module(dynamoClientPath);
 fakeDynamoClientModule.exports = {
+  ddbClient: { send: vi.fn(async () => ({})) },
   docClient: { send: vi.fn(async () => ({})) },
   COMMENTARY_RATE_LIMIT_TABLE: 'test-rate-limit-table',
 };
 Module._cache[dynamoClientPath] = fakeDynamoClientModule;
 delete Module._cache[requireFromHere.resolve('./commentaryHandler.js')];
+delete Module._cache[requireFromHere.resolve('./rateLimit.js')];
 const { generateCommentary } = requireFromHere('./commentaryHandler.js');
 
 const originalEnv = process.env.GEMINI_API;

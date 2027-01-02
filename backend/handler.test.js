@@ -115,6 +115,9 @@ const dynamoSendMock = vi.fn((command) => Promise.resolve(defaultDynamoSend(comm
 const fakeDynamoClientModule = new Module(dynamoClientPath);
 fakeDynamoClientModule.exports = {
   docClient: { send: dynamoSendMock },
+  // 日次上限のカウンタは、常に上限内として扱う（issue #524）
+  ddbClient: { send: vi.fn(async () => ({})) },
+  COMMENTARY_RATE_LIMIT_TABLE: 'test-rate-limit-table',
   MATCHES_TABLE: 'test-matches-table',
   PLAYERS_TABLE: 'test-players-table',
 };
@@ -132,7 +135,7 @@ Module._cache[dynamoClientPath] = fakeDynamoClientModule;
 delete Module._cache[handlerPath];
 // repository.js・matchSimulation.jsもdynamoClient.jsをrequireするため、
 // 本物のdynamoClient.js付きでキャッシュされていた場合は合わせて消す（issue #528）
-for (const name of ['./repository.js', './matchSimulation.js', './commentaryHandler.js', './matchPersistence.js']) {
+for (const name of ['./repository.js', './matchSimulation.js', './commentaryHandler.js', './matchPersistence.js', './rateLimit.js']) {
   delete Module._cache[requireFromHere.resolve(name)];
 }
 

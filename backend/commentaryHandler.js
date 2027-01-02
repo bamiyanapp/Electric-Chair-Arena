@@ -3,15 +3,13 @@
 // Gemini実況生成ハンドラ（issue #528でhandler.jsから抽出）。
 // キャッシュ・日次上限・モック縮退の振る舞いは抽出前と変えていない。
 
-const { UpdateCommand } = require('@aws-sdk/lib-dynamodb');
-const { docClient, COMMENTARY_RATE_LIMIT_TABLE } = require('./dynamoClient.js');
 const { corsHeaders, errorResponse } = require('./http.js');
 const {
   sanitizeGameStateForCommentary,
   sanitizeActionForCommentary,
   requestGeminiCommentary,
 } = require('./geminiCommentary.js');
-const { incrementCommentaryCounter } = require('./commentaryRateLimit.js');
+const { isWithinCommentaryLimit } = require('./rateLimit.js');
 
 const COMMENTARY_MAX_BODY_LENGTH = 10 * 1024; // これを超えるリクエストボディは即座に拒否する
 const COMMENTARY_CACHE_MAX_SIZE = 200;
@@ -71,12 +69,7 @@ async function generateCommentary(event) {
       // Gemini課金の日次上限（issue #524）。キャッシュヒットは数えず、
       // 実際にGeminiを呼ぶ場合だけカウンタを進める。上限到達時と
       // カウンタ更新の失敗時は、Geminiを呼ばずモック実況へ縮退させる。
-      const withinDailyLimit = await incrementCommentaryCounter({
-        docClient,
-        UpdateCommand,
-        tableName: COMMENTARY_RATE_LIMIT_TABLE,
-      });
-      if (!withinDailyLimit) {
+      if (!(await isWithinCommentaryLimit())) {
         console.warn('Gemini commentary daily limit reached, returning mock commentary.');
         return {
           statusCode: 200,

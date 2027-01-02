@@ -18,6 +18,17 @@ describe('serverless.yml hardening (issue #536)', () => {
     expect(yml).toContain('logRetentionInDays: 30');
   });
 
+  it('does not expose start-match over HTTP (issue #524)', () => {
+    expect(yml).not.toContain('path: start-match');
+    expect(yml).toContain('handler: handler.startMatch');
+  });
+
+  it('sets the daily limits (issue #524)', () => {
+    expect(yml).toContain("COMMENTARY_DAILY_LIMIT: '200'");
+    expect(yml).toContain("SAVE_MATCH_DAILY_LIMIT_PER_IP: '50'");
+    expect(yml).toContain("CLIENT_ERROR_DAILY_LIMIT_PER_IP: '20'");
+  });
+
   it('does not allow all CORS origins', () => {
     expect(yml).not.toContain('cors: true');
     expect(yml).toContain("- 'https://bamiyanapp.github.io'");

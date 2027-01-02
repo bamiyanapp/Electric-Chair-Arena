@@ -187,12 +187,14 @@ graph TD
 | getPlayers | `/get-players` | GET | 選択可能なAIモデルの一覧と、現在のレーティング・戦績を取得する。 |
 | getLeaderboard | `/get-leaderboard` | GET | AIモデルの現在のELOレーティングランキング一覧を取得する。 |
 | getAiMove | `/ai-move` | POST | 指定したAIプレイヤーの1手（電流の設置 or 座る椅子の選択）を返す。人間対AI戦のフロントエンドから毎ターン呼び出される。 |
-| saveMatch | `/save-match` | POST | 人間対AI戦・ローカルPVP戦の対戦結果とターン履歴を保存する。対AI戦の場合はELOレーティングを更新する。 |
+| saveMatch | `/save-match` | POST | 人間対AI戦・ローカルPVP戦の対戦結果とターン履歴を保存する。対AI戦の場合はELOレーティングを更新する。接続元ごとに1日50回まで。 |
 | getMatches | `/get-matches` | GET | 保存済みの対戦履歴一覧を取得する（最新50件）。 |
 | getMatchResult | `/get-match-result` | GET | `matchId` を指定して、特定の対戦結果の詳細を取得する。 |
-| startMatch | `/start-match` | POST | 指定した2プレイヤー（AI同士）の対戦をサーバー側で最初から最後まで一括シミュレートし、結果・全ターンログ・レーティング変動を返す。 |
+| startMatch | （HTTPでは非公開） | - | 指定した2プレイヤー（AI同士）の対戦をサーバー側で一括シミュレートし、レーティングを更新する。必要なときだけLambdaを直接呼び出す。 |
 | generateCommentary | `/generate-commentary` | POST | Gemini APIを用いて直前のターンの実況コメンタリーを生成する（未設定・日次上限の到達・失敗時はモック文言にフォールバック）。 |
-| reportClientError | `/report-client-error` | POST | フロントエンドで発生した未処理例外を受け取り、CloudWatch Logsへ記録する。 |
+| reportClientError | `/report-client-error` | POST | フロントエンドで発生した未処理例外を受け取り、CloudWatch Logsへ記録する。接続元ごとに1日20回まで。 |
+
+実況は、アプリ全体で1日200回まで生成します。上限の値と数え方は[データベース設計](docs/db_design.md)を参照してください。
 
 このほか、運用監視の通知用に、APIとして公開しない `opsAlert` 関数があります（[システムアーキテクチャ設計](docs/architecture.md)を参照）。
 
@@ -233,7 +235,7 @@ AIモデルを格納するテーブル。レーティングや戦績を保持す
 ※ 対戦ログからAIが自動でプレイ傾向を学習・成長する仕組み（`weights` によるパラメーター最適化等）は未実装で、「将来構想」セクションのFeedback Loopとして構想段階です。
 
 #### 3. commentary-rate-limit
-Gemini実況の日次上限を数えるカウンタ用テーブル。TTLで自動削除される。属性は[データベース設計](docs/db_design.md)を参照。
+APIの日次上限を数えるカウンタ用テーブル。TTLで自動削除される。属性は[データベース設計](docs/db_design.md)を参照。
 
 ---
 

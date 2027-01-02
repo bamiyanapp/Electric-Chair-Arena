@@ -1,6 +1,6 @@
 # データベース設計（DynamoDB）
 
-現状の実装は、読み取りも書き込みもDynamoDBに対して行う。テーブルは `PlayersTable`（プレイヤー）、`MatchesTable`（試合）、`CommentaryRateLimitTable`（実況の日次カウンタ）である。
+現状の実装は、読み取りも書き込みもDynamoDBに対して行う。テーブルは `PlayersTable`（プレイヤー）、`MatchesTable`（試合）、`CommentaryRateLimitTable`（日次上限のカウンタ）である。
 
 | 内容 | 参照先 |
 |---|---|
@@ -8,7 +8,7 @@
 | クライアント | `backend/dynamoClient.js` |
 | プレイヤー・試合の読み書き | `backend/repository.js` |
 | `saveMatch` の保存処理 | `backend/matchPersistence.js` |
-| 実況カウンタの更新 | `backend/commentaryRateLimit.js` |
+| 日次上限の判定 | `backend/rateLimit.js`・`backend/dailyRateLimit.js`（dev-standardsの共通ヘルパー） |
 | 初期データの定義と投入 | `backend/seedData.js`・`backend/seed.js` |
 
 読み取り時にテーブルが空の場合と、取得に失敗した場合は、初期データへフォールバックする。取得失敗時は `[OpsError]` ログを出し、一覧系の応答へ `degraded: true` を付ける（issue #522）。
@@ -66,11 +66,19 @@
 | `saveMatch`（人間が参加） | `isHumanSetter`（電流を設置したのが人間か。人間対人間の場合はプレイヤー1か） |
 
 ### 1.3 CommentaryRateLimit
-Gemini実況を呼び出した回数を、アプリ全体で1日ごとに数える（issue #524）。上限は環境変数 `COMMENTARY_DAILY_LIMIT` で指定する。
+APIの利用回数を1日ごとに数える（issue #524）。名前は実況用だが、接続元ごとの制限にも使う。
 
-- **PK**: `key` (String) - `commentary#global#<日付>`（日付はUTC）
+| 対象 | キーの先頭 | 上限の環境変数（既定値） | 超えた場合 |
+|---|---|---|---|
+| Gemini実況（アプリ全体） | `commentary#global` | `COMMENTARY_DAILY_LIMIT`（200） | 定型の実況文を返す |
+| 試合の保存（接続元ごと） | `save-match#<IP>` | `SAVE_MATCH_DAILY_LIMIT_PER_IP`（50） | 429を返す |
+| エラー報告（接続元ごと） | `report-client-error#<IP>` | `CLIENT_ERROR_DAILY_LIMIT_PER_IP`（20） | 429を返す |
+
+カウンタの更新に失敗した場合の扱いは、対象で異なる。実況はGeminiを呼ばずに定型文を返す。接続元ごとの制限は通し、`[OpsError]`ログを出す。
+
+- **PK**: `key` (String) - `<キーの先頭>#<日付>`（日付はUTC）
 - **Attributes**:
-  - `count` (Number): その日の呼び出し回数
+  - `count` (Number): その日の回数
   - `expiresAt` (Number): TTLの期限（UNIX時刻の秒）
 
 ## 2. アクセスパターン
@@ -80,6 +88,6 @@ Gemini実況を呼び出した回数を、アプリ全体で1日ごとに数え�
 3. **対戦結果の保存**: `MatchesTable` への追加（`startMatch` / `saveMatch`）。同じ `matchId` の試合は上書きしない。
    - 保存時に、参加したAIの `rating` / `winCount` / `matchCount` を加算更新する。人間対人間の場合は更新しない
 4. **対戦履歴の取得**: `MatchesTable` をScanし、作成日時の降順で最新50件を返す（`getMatches`、issue #525）。読み取りは最大10ページである。単件は `matchId` でGetする（`getMatchResult`）
-5. **実況の日次上限の判定**: `CommentaryRateLimitTable` のカウンタを、上限未満の場合だけ加算する（`generateCommentary`）
+5. **日次上限の判定**: `CommentaryRateLimitTable` のカウンタを、上限未満の場合だけ加算する。対象は `generateCommentary`・`saveMatch`・`reportClientError` である。
 
 データはDynamoDBへ永続化され、再デプロイやコールドスタートでも保持される。
